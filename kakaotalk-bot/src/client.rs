@@ -1,0 +1,254 @@
+use std::time::Duration;
+
+use bytes::{Bytes, BytesMut};
+use http::StatusCode;
+use thiserror::Error;
+
+use crate::model::{
+    BotGroupKey, BotToken, CallbackToken, CommandList, Guide, SkillResponse, UtteranceResponse,
+};
+use crate::wire::{
+    DEFAULT_API_BASE_URL, DecodeError, MAX_RESPONSE_BODY_BYTES, RejectedError, SendReceipt,
+    UnknownOutcome, WireBuildError, build_callback_request, build_get_commands_request,
+    build_get_guide_request, build_send_message_request, build_update_commands_request,
+    build_update_guide_request, decode_commands_response_with_limit,
+    decode_guide_response_with_limit, decode_send_response_with_limit,
+};
+
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ClientBuildError {
+    #[error("failed to build HTTP client: {0}")]
+    Http(#[from] reqwest::Error),
+}
+
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum NotSentError {
+    #[error("failed to construct request before transmission: {0}")]
+    Build(#[from] WireBuildError),
+    #[error("HTTP request was not transmitted: {0}")]
+    Connect(#[from] reqwest::Error),
+}
+
+#[derive(Debug, Error)]
+pub enum ApiError {
+    #[error(transparent)]
+    NotSent(#[from] NotSentError),
+    #[error(transparent)]
+    Rejected(#[from] RejectedError),
+    #[error(transparent)]
+    OutcomeUnknown(#[from] UnknownOutcome),
+}
+
+impl From<DecodeError> for ApiError {
+    fn from(value: DecodeError) -> Self {
+        match value {
+            DecodeError::Rejected(err) => Self::Rejected(err),
+            DecodeError::OutcomeUnknown(err) => Self::OutcomeUnknown(err),
+        }
+    }
+}
+
+#[derive(Debug, Error)]
+#[error("{error}")]
+pub struct CallbackError {
+    #[source]
+    error: Box<ApiError>,
+    token: CallbackToken,
+}
+
+impl CallbackError {
+    pub fn error(&self) -> &ApiError {
+        &self.error
+    }
+
+    pub const fn token(&self) -> &CallbackToken {
+        &self.token
+    }
+
+    pub fn into_parts(self) -> (ApiError, CallbackToken) {
+        (*self.error, self.token)
+    }
+
+    pub fn into_token(self) -> CallbackToken {
+        self.token
+    }
+
+    pub fn into_error(self) -> ApiError {
+        *self.error
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Client {
+    token: BotToken,
+    http: reqwest::Client,
+    base_url: String,
+    max_response_bytes: usize,
+}
+
+impl Client {
+    pub fn new(token: BotToken) -> Result<Self, ClientBuildError> {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(DEFAULT_TIMEOUT)
+            .build()?;
+        Ok(Self::with_http_client(token, http))
+    }
+
+    pub fn with_http_client(token: BotToken, http: reqwest::Client) -> Self {
+        Self {
+            token,
+            http,
+            base_url: DEFAULT_API_BASE_URL.to_owned(),
+            max_response_bytes: MAX_RESPONSE_BODY_BYTES,
+        }
+    }
+
+    #[must_use]
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_max_response_bytes(mut self, limit: usize) -> Self {
+        self.max_response_bytes = limit;
+        self
+    }
+
+    pub async fn callback(
+        &self,
+        token: CallbackToken,
+        response: &SkillResponse,
+    ) -> Result<SendReceipt, CallbackError> {
+        let request = match build_callback_request(&self.base_url, &self.token, &token, response) {
+            Ok(req) => req,
+            Err(err) => {
+                return Err(CallbackError {
+                    error: Box::new(ApiError::NotSent(NotSentError::Build(err))),
+                    token,
+                });
+            }
+        };
+        let (status, body) = match self.execute(request).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                return Err(CallbackError {
+                    error: Box::new(error),
+                    token,
+                });
+            }
+        };
+        match decode_send_response_with_limit(status, &body, self.max_response_bytes) {
+            Ok(receipt) => Ok(receipt),
+            Err(err) => Err(CallbackError {
+                error: Box::new(err.into()),
+                token,
+            }),
+        }
+    }
+
+    pub async fn send_message(
+        &self,
+        group_key: &BotGroupKey,
+        response: &SkillResponse,
+    ) -> Result<SendReceipt, ApiError> {
+        let request = build_send_message_request(&self.base_url, &self.token, group_key, response)
+            .map_err(NotSentError::Build)?;
+        let (status, body) = self.execute(request).await?;
+        decode_send_response_with_limit(status, &body, self.max_response_bytes)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn commands(&self) -> Result<Vec<UtteranceResponse>, ApiError> {
+        let request =
+            build_get_commands_request(&self.base_url, &self.token).map_err(NotSentError::Build)?;
+        let (status, body) = self.execute(request).await?;
+        decode_commands_response_with_limit(status, &body, self.max_response_bytes)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn update_commands(
+        &self,
+        commands: &CommandList,
+    ) -> Result<Vec<UtteranceResponse>, ApiError> {
+        let request = build_update_commands_request(&self.base_url, &self.token, commands)
+            .map_err(NotSentError::Build)?;
+        let (status, body) = self.execute(request).await?;
+        decode_commands_response_with_limit(status, &body, self.max_response_bytes)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn guide(&self) -> Result<Guide, ApiError> {
+        let request =
+            build_get_guide_request(&self.base_url, &self.token).map_err(NotSentError::Build)?;
+        let (status, body) = self.execute(request).await?;
+        decode_guide_response_with_limit(status, &body, self.max_response_bytes)
+            .map_err(ApiError::from)
+    }
+
+    pub async fn update_guide(&self, contents: &str) -> Result<Guide, ApiError> {
+        let request = build_update_guide_request(&self.base_url, &self.token, contents)
+            .map_err(NotSentError::Build)?;
+        let (status, body) = self.execute(request).await?;
+        decode_guide_response_with_limit(status, &body, self.max_response_bytes)
+            .map_err(ApiError::from)
+    }
+
+    async fn execute(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> Result<(StatusCode, Bytes), ApiError> {
+        let (parts, body) = request.into_parts();
+        let req = self
+            .http
+            .request(parts.method, parts.uri.to_string())
+            .headers(parts.headers)
+            .body(body)
+            .build()
+            .map_err(NotSentError::Connect)?;
+        let response = self
+            .http
+            .execute(req)
+            .await
+            .map_err(classify_reqwest_error)?;
+        let status = response.status();
+        let bytes = read_bounded_body(response, self.max_response_bytes).await?;
+        Ok((status, bytes))
+    }
+}
+
+fn classify_reqwest_error(err: reqwest::Error) -> ApiError {
+    if err.is_builder() || err.is_connect() {
+        ApiError::NotSent(NotSentError::Connect(err))
+    } else {
+        ApiError::OutcomeUnknown(UnknownOutcome::Transport {
+            detail: err.to_string(),
+        })
+    }
+}
+
+async fn read_bounded_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Bytes, ApiError> {
+    let mut buffer = BytesMut::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        ApiError::OutcomeUnknown(UnknownOutcome::Transport {
+            detail: err.to_string(),
+        })
+    })? {
+        if buffer.len().saturating_add(chunk.len()) > limit {
+            return Err(ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge {
+                limit,
+            }));
+        }
+        buffer.extend_from_slice(&chunk);
+    }
+    Ok(buffer.freeze())
+}

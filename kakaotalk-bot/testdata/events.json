@@ -1,0 +1,91 @@
+{
+  "gateway_message_create": {
+    "op": 0,
+    "s": 1,
+    "t": "MESSAGE_CREATE",
+    "d": {
+      "id": 558185822630215770,
+      "content": "안녕하세요",
+      "timestamp": "2026-06-09T12:34:56.789Z",
+      "isChannelChatroom": false,
+      "botGroupKey": "bgk_xxx",
+      "botUserKey": "buk_xxx",
+      "callbackToken": "cb_token_xxx"
+    }
+  },
+  "webhook_message_create": {
+    "op": 0,
+    "t": "MESSAGE_CREATE",
+    "d": {
+      "id": 558185822630215770,
+      "content": "안녕하세요",
+      "isChannelChatroom": false,
+      "botGroupKey": "bgk_xxx",
+      "botUserKey": "buk_xxx",
+      "timestamp": "2026-06-09T12:34:56.789Z",
+      "callbackToken": "cb_token_xxx"
+    }
+  },
+  "entrance": {
+    "op": 0,
+    "s": 2,
+    "t": "ENTRANCE",
+    "d": {
+      "botGroupKey": "bgk_xxx",
+      "inviter": {
+        "botUserKey": "buk_xxx"
+      },
+      "params": {
+        "source": "invite_card"
+      },
+      "timestamp": "2026-06-09T12:34:56.789Z",
+      "callbackToken": "cb_token_xxx"
+    }
+  },
+  "chat_join": {
+    "op": 0,
+    "s": 3,
+    "t": "CHAT_JOIN",
+    "d": {
+      "botGroupKey": "bgk_xxx",
+      "user": {
+        "botUserKey": "buk_xxx"
+      },
+      "timestamp": "2026-06-09T12:34:56.789Z",
+      "callbackToken": "cb_token_xxx"
+    }
+  },
+  "leave": {
+    "op": 0,
+    "s": 4,
+    "t": "LEAVE",
+    "d": {
+      "botGroupKey": "bgk_xxx",
+      "timestamp": "2026-06-09T12:34:56.789Z"
+    }
+  },
+  "ad_reward": {
+    "op": 0,
+    "s": 5,
+    "t": "AD_REWARD",
+    "d": {
+      "botGroupKey": "bgk_xxx",
+      "viewer": {
+        "botUserKey": "buk_xxx"
+      },
+      "params": {
+        "rewardId": "rw_1"
+      },
+      "timestamp": "2026-06-09T12:34:56.789Z",
+      "callbackToken": "cb_token_xxx"
+    }
+  },
+  "unrecognized": {
+    "op": 0,
+    "s": 6,
+    "t": "FUTURE_EVENT",
+    "d": {
+      "custom": true
+    }
+  }
+}

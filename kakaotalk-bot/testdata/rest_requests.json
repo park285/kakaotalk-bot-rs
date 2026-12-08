@@ -1,0 +1,74 @@
+{
+  "callback_request": {
+    "skillResponse": {
+      "version": "2.0",
+      "template": {
+        "outputs": [
+          {
+            "simpleText": {
+              "text": "처리가 완료되었습니다."
+            }
+          }
+        ]
+      }
+    }
+  },
+  "send_message_request": {
+    "botGroupKey": "grp456",
+    "skillResponse": {
+      "version": "2.0",
+      "template": {
+        "outputs": [
+          {
+            "simpleText": {
+              "text": "안녕하세요!"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "mention_skill_response": {
+    "version": "2.0",
+    "template": {
+      "outputs": [
+        {
+          "simpleText": {
+            "text": "🚀 주간 리더보드\n * 1위: {{#mentions.user1}}: 210점\n * 2위: {{#mentions.user2}}: 110점\n * 3위: {{#mentions.user3}}: 70점"
+          }
+        }
+      ]
+    },
+    "extra": {
+      "mentions": {
+        "user1": {
+          "type": "botUserKey",
+          "id": "123abc456def789ghi"
+        },
+        "user2": {
+          "type": "botUserKey",
+          "id": "234b5c6d7e8f9g0h1i2j3k4l"
+        },
+        "user3": {
+          "type": "botUserKey",
+          "id": "345c6d7e8f9g0h1i2j3k4l5m"
+        }
+      }
+    }
+  },
+  "update_commands_request": {
+    "utterances": [
+      {
+        "buttonName": "도움말",
+        "description": null
+      },
+      {
+        "buttonName": "상담원 연결",
+        "description": "상담원과 연결합니다."
+      }
+    ]
+  },
+  "update_guide_request": {
+    "contents": "안녕하세요! 저는 카카오 챗봇입니다."
+  }
+}

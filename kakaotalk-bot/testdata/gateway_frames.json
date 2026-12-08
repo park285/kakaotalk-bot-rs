@@ -1,0 +1,37 @@
+{
+  "hello": {
+    "op": 10,
+    "d": {
+      "heartbeat_interval": 41250
+    }
+  },
+  "identify": {
+    "op": 2,
+    "d": {
+      "token": "test-bot-token"
+    }
+  },
+  "ready": {
+    "op": 3,
+    "d": {
+      "session_id": "sess_abc12345",
+      "bot": {
+        "id": "69faff070249322a44bff744"
+      }
+    }
+  },
+  "heartbeat": {
+    "op": 1
+  },
+  "heartbeat_ack": {
+    "op": 11
+  },
+  "resume": {
+    "op": 6,
+    "d": {
+      "token": "test-bot-token",
+      "session_id": "sess_abc12345",
+      "seq": 5
+    }
+  }
+}

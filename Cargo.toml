@@ -1,0 +1,62 @@
+[workspace]
+members = ["kakaotalk-bot"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+repository = "https://github.com/park285/kakaotalk-bot-rs"
+readme = "README.md"
+publish = true
+
+[workspace.dependencies]
+bytes = "1.12.2"
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+http = "1.6.0"
+http-body = "1.1.0"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", default-features = false }
+hyper-util = { version = "0.1.21", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["http2"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+subtle = "2.6.1"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+missing_debug_implementations = "deny"
+unused_qualifications = "warn"
+elided_lifetimes_in_paths = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "deny"
+cognitive_complexity = "deny"
+excessive_nesting = "deny"
+too_many_lines = "deny"
+too_many_arguments = "deny"
+type_complexity = "deny"
+fn_params_excessive_bools = "deny"
+format_push_string = "deny"
+large_stack_frames = "deny"
+needless_pass_by_value = "deny"
+tests_outside_test_module = "deny"
+mod_module_files = "deny"
+todo = "deny"
+unimplemented = "deny"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+option_if_let_else = "allow"
+significant_drop_tightening = "allow"

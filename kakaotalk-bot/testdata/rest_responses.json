@@ -1,0 +1,51 @@
+{
+  "send_success": {
+    "totalCount": 1,
+    "sendCount": 1,
+    "errorCount": 0
+  },
+  "send_partial": {
+    "totalCount": 3,
+    "sendCount": 2,
+    "errorCount": 1
+  },
+  "commands_get": {
+    "utterances": [
+      {
+        "id": "66a1b2c3d4e5f6a7b8c9d0e1",
+        "type": "TEXT",
+        "value": "도움말",
+        "buttonName": "도움말",
+        "description": null
+      }
+    ]
+  },
+  "commands_update": {
+    "utterances": [
+      {
+        "id": "66a1b2c3d4e5f6a7b8c9d0e1",
+        "type": "TEXT",
+        "value": "도움말",
+        "buttonName": "도움말",
+        "description": null
+      },
+      {
+        "id": "66a1b2c3d4e5f6a7b8c9d0e2",
+        "type": "TEXT",
+        "value": "상담 연결",
+        "buttonName": "상담원 연결",
+        "description": "상담원과 연결합니다."
+      }
+    ]
+  },
+  "guide_get": {
+    "contents": "🤖 저와 함께 이런 것들을 할 수 있어요.",
+    "createdAt": "2024-03-01T09:00:00+09:00",
+    "updatedAt": null
+  },
+  "guide_update": {
+    "contents": "안녕하세요! 저는 카카오 챗봇입니다.",
+    "createdAt": "2024-03-01T09:00:00+09:00",
+    "updatedAt": "2024-03-10T15:30:00+09:00"
+  }
+}
