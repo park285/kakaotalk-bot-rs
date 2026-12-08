@@ -304,4 +304,81 @@ mod gateway_machine {
             [Action::Emit(Signal::UnrecognizedFrame { op: None, .. })]
         ));
     }
+
+    #[test]
+    fn explicit_checkpoint_policy_only_advances_sequence_on_acknowledge() {
+        let events = events_fixture();
+        let token = BotToken::new("test-bot-token").expect("token");
+        let mut machine = StateMachine::with_resume_policy(
+            token,
+            None,
+            kakaotalk_bot::gateway::ResumePolicy::ExplicitCheckpoint,
+        );
+        establish_session(&mut machine);
+
+        let _ = machine.on_text_frame(&events["gateway_message_create"].to_string(), UNIX_EPOCH);
+        assert_eq!(machine.session().expect("session").last_sequence, 0);
+
+        machine.acknowledge_sequence(1);
+        assert_eq!(machine.session().expect("session").last_sequence, 1);
+        machine.acknowledge_sequence(0);
+        assert_eq!(machine.session().expect("session").last_sequence, 1);
+    }
+
+    #[test]
+    fn resume_ready_preserves_sequence_for_same_session_and_resets_for_new_session() {
+        let frames = frames_fixture();
+        let ready_session_id = frames["ready"]["d"]["session_id"]
+            .as_str()
+            .expect("fixture session_id")
+            .to_owned();
+        let mut same = make_machine(Some(SessionState {
+            session_id: ready_session_id,
+            last_sequence: 12,
+        }));
+        let _ = same.on_connected();
+        let _ = same.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
+        let ready_same = same.on_text_frame(&frames["ready"].to_string(), UNIX_EPOCH);
+        assert!(matches!(
+            ready_same.as_slice(),
+            [
+                Action::CancelHandshakeTimeout,
+                Action::Emit(Signal::Resumed)
+            ]
+        ));
+        assert_eq!(same.session().expect("same").last_sequence, 12);
+
+        let mut rotated = make_machine(Some(SessionState {
+            session_id: "sess_different".to_owned(),
+            last_sequence: 12,
+        }));
+        let _ = rotated.on_connected();
+        let _ = rotated.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
+        let ready_new = rotated.on_text_frame(&frames["ready"].to_string(), UNIX_EPOCH);
+        assert!(matches!(
+            ready_new.as_slice(),
+            [
+                Action::CancelHandshakeTimeout,
+                Action::Emit(Signal::SessionReset)
+            ]
+        ));
+        assert_eq!(rotated.session().expect("rotated").last_sequence, 0);
+    }
+
+    #[test]
+    fn session_state_and_unrecognized_frame_debug_redact_sensitive_values() {
+        let state = SessionState {
+            session_id: "secret-session-id".to_owned(),
+            last_sequence: 3,
+        };
+        let state_dbg = format!("{state:?}");
+        assert!(!state_dbg.contains("secret-session-id"));
+        assert!(state_dbg.contains("[REDACTED]"));
+
+        let sig = Signal::UnrecognizedFrame {
+            op: Some(99),
+            raw: r#"{"session_id":"secret-in-raw"}"#.to_owned(),
+        };
+        assert!(!format!("{sig:?}").contains("secret-in-raw"));
+    }
 }

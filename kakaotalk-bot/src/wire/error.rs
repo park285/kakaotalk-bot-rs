@@ -87,6 +87,23 @@ pub struct RejectedError {
     pub extras: Option<ErrorExtras>,
 }
 
+impl RejectedError {
+    pub fn new(
+        status: StatusCode,
+        code: i32,
+        msg: impl Into<String>,
+        extras: Option<ErrorExtras>,
+    ) -> Self {
+        Self {
+            status,
+            code,
+            kind: RejectionKind::from_code(code),
+            msg: msg.into(),
+            extras,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum UnknownOutcome {

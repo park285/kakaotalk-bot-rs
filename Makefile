@@ -9,15 +9,23 @@ rust:
 
 .PHONY: rust-features
 rust-features:
-	cargo test --locked --no-default-features
-	cargo test --locked --no-default-features --features client
-	cargo test --locked --no-default-features --features webhook
-	cargo test --locked --no-default-features --features gateway
-	cargo test --locked --no-default-features --features rustls
-	cargo test --locked --no-default-features --features client,rustls
-	cargo test --locked --no-default-features --features gateway,rustls
-	cargo test --locked --no-default-features --features webhook,rustls
-	cargo check --examples --locked
+	cargo test -p kakaotalk-bot --locked --no-default-features
+	cargo test -p kakaotalk-bot --locked --no-default-features --features client
+	cargo test -p kakaotalk-bot --locked --no-default-features --features webhook
+	cargo test -p kakaotalk-bot --locked --no-default-features --features gateway
+	cargo test -p kakaotalk-bot --locked --no-default-features --features rustls
+	cargo test -p kakaotalk-bot --locked --no-default-features --features client,rustls
+	cargo test -p kakaotalk-bot --locked --no-default-features --features gateway,rustls
+	cargo test -p kakaotalk-bot --locked --no-default-features --features webhook,rustls
+	cargo test -p kakaotalk-bot-runtime --locked --no-default-features
+	cargo test -p kakaotalk-bot-runtime --locked --no-default-features --features client,rustls
+	cargo test -p kakaotalk-bot-runtime --locked --no-default-features --features webhook
+	cargo test -p kakaotalk-bot-runtime --locked --no-default-features --features gateway,rustls
+	cargo test -p kakaotalk-bot-framework --locked --no-default-features
+	cargo test -p kakaotalk-bot-framework --locked --no-default-features --features client,rustls
+	cargo test -p kakaotalk-bot-framework --locked --no-default-features --features webhook
+	cargo test -p kakaotalk-bot-framework --locked --no-default-features --features gateway,rustls
+	cargo check --workspace --examples --locked
 
 .PHONY: rust-audit
 rust-audit:

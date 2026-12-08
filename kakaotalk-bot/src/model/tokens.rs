@@ -86,6 +86,13 @@ impl CallbackToken {
     pub fn is_expired_at(&self, now: SystemTime) -> bool {
         now >= self.expires_at()
     }
+
+    pub fn remaining_ttl_at(&self, now: SystemTime) -> Option<Duration> {
+        self.expires_at()
+            .duration_since(now)
+            .ok()
+            .filter(|remaining| !remaining.is_zero())
+    }
 }
 
 impl fmt::Debug for CallbackToken {

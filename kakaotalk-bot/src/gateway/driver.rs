@@ -17,7 +17,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::model::BotToken;
 
 use super::guard::TokenLease;
-use super::machine::{Action, GatewayError, Signal, StateMachine};
+use super::machine::{Action, GatewayError, ResumePolicy, Signal, StateMachine};
 use super::protocol::{DEFAULT_GATEWAY_URL, SessionState};
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -26,6 +26,7 @@ type ConnectFuture = Pin<Box<dyn Future<Output = Result<WsStream, GatewayError>>
 pub struct GatewayConfig {
     url: String,
     session: Option<SessionState>,
+    resume_policy: ResumePolicy,
     #[cfg(feature = "rustls")]
     connector: Option<Connector>,
 }
@@ -41,6 +42,7 @@ impl GatewayConfig {
         Self {
             url: DEFAULT_GATEWAY_URL.to_owned(),
             session: None,
+            resume_policy: ResumePolicy::ReceivedSequence,
             #[cfg(feature = "rustls")]
             connector: None,
         }
@@ -55,6 +57,12 @@ impl GatewayConfig {
     #[must_use]
     pub fn with_session(mut self, session: SessionState) -> Self {
         self.session = Some(session);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_resume_policy(mut self, policy: ResumePolicy) -> Self {
+        self.resume_policy = policy;
         self
     }
 
@@ -118,7 +126,7 @@ impl Gateway {
         let ws = open_socket(config.url.clone(), connector.clone()).await?;
         #[cfg(not(feature = "rustls"))]
         let ws = open_socket(config.url.clone()).await?;
-        let machine = StateMachine::new(token, config.session);
+        let machine = StateMachine::with_resume_policy(token, config.session, config.resume_policy);
         let mut gateway = Self {
             lease: Some(lease),
             url: config.url,
@@ -148,6 +156,10 @@ impl Gateway {
 
     pub fn bot_id(&self) -> Option<&str> {
         self.machine.bot_id()
+    }
+
+    pub fn acknowledge_sequence(&mut self, sequence: u64) {
+        self.machine.acknowledge_sequence(sequence);
     }
 
     pub async fn next(&mut self) -> Option<Result<Signal, GatewayError>> {

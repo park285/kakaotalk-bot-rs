@@ -17,6 +17,14 @@ pub const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResumePolicy {
+    #[default]
+    ReceivedSequence,
+    ExplicitCheckpoint,
+}
+
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum GatewayError {
@@ -36,7 +44,6 @@ pub enum GatewayError {
     HandshakeClosed { code: Option<u16>, reason: String },
 }
 
-#[derive(Debug)]
 #[non_exhaustive]
 pub enum Signal {
     Dispatch(Dispatch),
@@ -44,6 +51,26 @@ pub enum Signal {
     Resumed,
     SessionReset,
     UnrecognizedFrame { op: Option<u64>, raw: String },
+}
+
+impl fmt::Debug for Signal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Dispatch(dispatch) => formatter.debug_tuple("Dispatch").field(dispatch).finish(),
+            Self::Disconnected { code, reason } => formatter
+                .debug_struct("Disconnected")
+                .field("code", code)
+                .field("reason", reason)
+                .finish(),
+            Self::Resumed => formatter.write_str("Resumed"),
+            Self::SessionReset => formatter.write_str("SessionReset"),
+            Self::UnrecognizedFrame { op, raw } => formatter
+                .debug_struct("UnrecognizedFrame")
+                .field("op", op)
+                .field("raw_len", &raw.len())
+                .finish(),
+        }
+    }
 }
 
 #[non_exhaustive]
@@ -106,6 +133,7 @@ pub struct StateMachine {
     session: Option<SessionState>,
     bot_id: Option<String>,
     phase: Phase,
+    resume_policy: ResumePolicy,
     awaiting_ack: bool,
     backoff: Duration,
     pending_session_reset: bool,
@@ -113,14 +141,29 @@ pub struct StateMachine {
 
 impl StateMachine {
     pub const fn new(token: BotToken, session: Option<SessionState>) -> Self {
+        Self::with_resume_policy(token, session, ResumePolicy::ReceivedSequence)
+    }
+
+    pub const fn with_resume_policy(
+        token: BotToken,
+        session: Option<SessionState>,
+        resume_policy: ResumePolicy,
+    ) -> Self {
         Self {
             token,
             session,
             bot_id: None,
             phase: Phase::Disconnected,
+            resume_policy,
             awaiting_ack: false,
             backoff: INITIAL_BACKOFF,
             pending_session_reset: false,
+        }
+    }
+
+    pub fn acknowledge_sequence(&mut self, sequence: u64) {
+        if let Some(session) = self.session.as_mut() {
+            session.last_sequence = session.last_sequence.max(sequence);
         }
     }
 
@@ -260,41 +303,69 @@ impl StateMachine {
         let Some(ready) = parse_ready(value) else {
             return unrecognized(Some(OP_READY), raw);
         };
-        self.session = Some(SessionState {
-            session_id: ready.session_id,
-            last_sequence: 0,
-        });
+        let same_session = self
+            .session
+            .as_ref()
+            .is_some_and(|existing| existing.session_id == ready.session_id);
         self.bot_id = Some(ready.bot.id);
         self.backoff = INITIAL_BACKOFF;
         match phase {
             Phase::Identifying { heartbeat_period } => {
-                self.phase = Phase::Active { heartbeat_period };
-                let mut actions = vec![
-                    Action::CancelHandshakeTimeout,
-                    Action::ScheduleHeartbeat(heartbeat_period),
-                ];
-                if self.pending_session_reset {
-                    self.pending_session_reset = false;
-                    actions.push(Action::Emit(Signal::SessionReset));
-                }
-                actions
+                self.session = Some(SessionState {
+                    session_id: ready.session_id,
+                    last_sequence: 0,
+                });
+                self.finish_identify_ready(heartbeat_period)
             }
             Phase::Resuming { heartbeat_period } => {
-                self.phase = Phase::Active { heartbeat_period };
-                vec![
-                    Action::CancelHandshakeTimeout,
-                    Action::Emit(Signal::Resumed),
-                ]
+                self.finish_resume_ready(heartbeat_period, ready.session_id, same_session)
             }
             _ => Vec::new(),
         }
+    }
+
+    fn finish_identify_ready(&mut self, heartbeat_period: Duration) -> Vec<Action> {
+        self.phase = Phase::Active { heartbeat_period };
+        let mut actions = vec![
+            Action::CancelHandshakeTimeout,
+            Action::ScheduleHeartbeat(heartbeat_period),
+        ];
+        if self.pending_session_reset {
+            self.pending_session_reset = false;
+            actions.push(Action::Emit(Signal::SessionReset));
+        }
+        actions
+    }
+
+    fn finish_resume_ready(
+        &mut self,
+        heartbeat_period: Duration,
+        session_id: String,
+        same_session: bool,
+    ) -> Vec<Action> {
+        self.phase = Phase::Active { heartbeat_period };
+        if same_session {
+            return vec![
+                Action::CancelHandshakeTimeout,
+                Action::Emit(Signal::Resumed),
+            ];
+        }
+        self.session = Some(SessionState {
+            session_id,
+            last_sequence: 0,
+        });
+        vec![
+            Action::CancelHandshakeTimeout,
+            Action::Emit(Signal::SessionReset),
+        ]
     }
 
     fn handle_dispatch(&mut self, value: Value, raw: &str, received_at: SystemTime) -> Vec<Action> {
         let Ok(dispatch) = parse_dispatch_value(value, received_at) else {
             return unrecognized(Some(OP_DISPATCH), raw);
         };
-        if let Some(seq) = dispatch.sequence
+        if self.resume_policy == ResumePolicy::ReceivedSequence
+            && let Some(seq) = dispatch.sequence
             && let Some(session) = self.session.as_mut()
         {
             session.last_sequence = seq;

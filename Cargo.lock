@@ -652,6 +652,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "kakaotalk-bot-framework"
+version = "0.1.0"
+dependencies = [
+ "kakaotalk-bot",
+ "kakaotalk-bot-runtime",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "kakaotalk-bot-runtime"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "kakaotalk-bot",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"

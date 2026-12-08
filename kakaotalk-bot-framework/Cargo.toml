@@ -1,0 +1,41 @@
+[package]
+name = "kakaotalk-bot-framework"
+version = "0.1.0"
+description = "Declarative standalone bot framework built on kakaotalk-bot-runtime"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+keywords = ["kakaotalk", "kakao", "bot", "framework", "sdk"]
+categories = ["api-bindings", "network-programming"]
+
+[lib]
+name = "kakaotalk_bot_framework"
+path = "src/lib.rs"
+
+[features]
+default = ["client", "webhook", "gateway", "rustls"]
+client = ["kakaotalk-bot/client", "kakaotalk-bot-runtime/client"]
+webhook = ["kakaotalk-bot/webhook", "kakaotalk-bot-runtime/webhook"]
+gateway = ["kakaotalk-bot/gateway", "kakaotalk-bot-runtime/gateway"]
+rustls = ["kakaotalk-bot/rustls", "kakaotalk-bot-runtime/rustls"]
+
+[dependencies]
+kakaotalk-bot = { workspace = true, default-features = false }
+kakaotalk-bot-runtime = { workspace = true, default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+
+[[example]]
+name = "standalone_bot"
+required-features = ["client", "gateway", "rustls"]
+
+[lints]
+workspace = true

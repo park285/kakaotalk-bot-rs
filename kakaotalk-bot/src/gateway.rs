@@ -5,7 +5,8 @@ mod protocol;
 
 pub use driver::{Gateway, GatewayConfig};
 pub use machine::{
-    Action, GatewayError, HANDSHAKE_TIMEOUT, INITIAL_BACKOFF, MAX_BACKOFF, Signal, StateMachine,
+    Action, GatewayError, HANDSHAKE_TIMEOUT, INITIAL_BACKOFF, MAX_BACKOFF, ResumePolicy, Signal,
+    StateMachine,
 };
 pub use protocol::{
     CLOSE_AUTH_FAILED, CLOSE_INVALID_PAYLOAD, CLOSE_REPLACED, CLOSE_SERVER_RESTART,

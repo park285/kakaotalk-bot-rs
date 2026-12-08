@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -19,10 +21,20 @@ pub const CLOSE_INVALID_PAYLOAD: u16 = 4003;
 pub const CLOSE_REPLACED: u16 = 4004;
 pub const CLOSE_SESSION_TIMEOUT: u16 = 4009;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionState {
     pub session_id: String,
     pub last_sequence: u64,
+}
+
+impl fmt::Debug for SessionState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SessionState")
+            .field("session_id", &"[REDACTED]")
+            .field("last_sequence", &self.last_sequence)
+            .finish()
+    }
 }
 
 #[derive(Deserialize)]

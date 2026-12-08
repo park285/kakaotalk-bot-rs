@@ -2,6 +2,10 @@
 
 ## 미출시
 
+- `kakaotalk-bot`: `CallbackToken::remaining_ttl_at`, `RejectedError::new`, 게이트웨이 `ResumePolicy::{ReceivedSequence, ExplicitCheckpoint}` 및 `Gateway::acknowledge_sequence` 추가.
+- `kakaotalk-bot-runtime` 신규 크레이트 추가: 임베디드 소비자용 `BotRuntime`, `WebhookBridge`, `EventSink`/`EventEnvelope`/`EventIdentity`, `SessionStore`/`MemorySessionStore`/`SequenceTracker`, `CallbackPermit`/`DeliveryOutcome`/`Sender`/`MockSender`, `Clock`/`FixedClock`, `LifecycleHook` 및 `embedded_runtime` 예제 구현.
+- `kakaotalk-bot-framework` 신규 크레이트 추가: 단독 실행형 `Bot`, `Router`(중복·충돌 검출 및 `merge`), `Context`/`EventMeta`, 일회성 `Responder`, `MessageBuilder`/`IntoResponse`, `CommandParser`/`sync_commands`, `Middleware`, `Dispatcher`(`Sequential`·`PerRoom`·`Concurrent`·콜백 TTL 기반 제한 시간·`ErrorReplyPolicy`), `DialogueStore`/`MemoryDialogueStore` 및 `standalone_bot` 예제 구현.
+
 ## v0.1.0 - 2026-12-08
 
 - 카카오톡 봇 API(REST, 웹훅, 게이트웨이)용 범용 Rust SDK(`kakaotalk-bot` / `kakaotalk_bot`) 초기 릴리스.
