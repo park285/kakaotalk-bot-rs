@@ -1,6 +1,6 @@
 [package]
 name = "kakaotalk-bot-framework"
-version = "0.1.0"
+version = "0.1.1"
 description = "Declarative standalone bot framework built on kakaotalk-bot-runtime"
 edition.workspace = true
 rust-version.workspace = true

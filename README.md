@@ -18,22 +18,22 @@
 
 ```toml
 [dependencies]
-kakaotalk-bot = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.0" }
+kakaotalk-bot = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1" }
 ```
 
 고수준 임베디드 런타임이나 단독 실행 프레임워크를 사용할 때는 필요한 크레이트를 선택합니다.
 
 ```toml
 [dependencies]
-kakaotalk-bot-runtime = { git = "https://github.com/park285/kakaotalk-bot-rs" }
-kakaotalk-bot-framework = { git = "https://github.com/park285/kakaotalk-bot-rs" }
+kakaotalk-bot-runtime = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1" }
+kakaotalk-bot-framework = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1" }
 ```
 
 모든 크레이트는 동일한 가산 기능 플래그(`default = ["client", "webhook", "gateway", "rustls"]`)를 제공합니다. 기본 기능으로 별도 TLS 공급자 설치 없이 `aws-lc-rs`와 `rustls-platform-verifier`를 사용하며, 필요한 I/O 계층만 선택하려면 `default-features = false`로 조합합니다.
 
 ```toml
 [dependencies]
-kakaotalk-bot = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.0", default-features = false, features = ["client", "rustls"] }
+kakaotalk-bot = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1", default-features = false, features = ["client", "rustls"] }
 ```
 
 ## 저수준 모듈과 기능 플래그 (`kakaotalk-bot`)
