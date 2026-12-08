@@ -1,11 +1,12 @@
 # 고수준 카카오톡 봇 SDK 설계 제안
 
-- 상태: 제안(RFC), 구현 전
+- 상태: 구현 완료 (SDK 5개 크레이트 로컬·오프라인 검증 완료, 실서버 검증 및 홀로봇 이식은 승인 후 진행)
 - 대상: `kakaotalk-bot-rs`의 독립적인 범용 SDK
 - 첫 실서비스 통합 대상: [hololive-bot](https://github.com/park285/hololive-bot)
 - 기반 계약: [기존 저수준 SDK 설계](design.md)
+- 구현 문서: [아키텍처](architecture.md), [임베디드 가이드](embedded-guide.md), [프레임워크 가이드](framework-guide.md), [테스트 가이드](testing-guide.md)
 
-이 문서는 신규 계층의 목표와 계약을 제안한다. 현재 공개 API의 변경이나 구현 완료를 의미하지 않는다. 공식 API의 실제 동작은 기존 설계 문서에 명시한 검증 대상과 구분한다. 의존성 추가, 크레이트 공개 및 운영 전환은 별도 검토 대상이다.
+이 문서는 고수준 SDK 계층 도입 당시 작성한 초기 설계 제안(RFC)이다. 실제 구현된 공개 API와 사용법은 [아키텍처](architecture.md), [임베디드 가이드](embedded-guide.md), [프레임워크 가이드](framework-guide.md), [테스트 가이드](testing-guide.md)를 기준으로 한다. 공식 API의 실제 서버 동작은 기존 설계 문서에 명시한 검증 대상과 구분하며, 크레이트 공개(`crates.io`) 및 실서비스 운영 전환은 별도 승인 후 진행한다.
 
 ## 1. 목표와 비목표
 

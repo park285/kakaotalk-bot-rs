@@ -237,18 +237,58 @@ async fn read_bounded_body(
     mut response: reqwest::Response,
     limit: usize,
 ) -> Result<Bytes, ApiError> {
-    let mut buffer = BytesMut::new();
-    while let Some(chunk) = response.chunk().await.map_err(|err| {
+    let initial_content_len = response.content_length();
+    if initial_content_len.is_some_and(|len| !usize::try_from(len).is_ok_and(|n| n <= limit)) {
+        return Err(ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge {
+            limit,
+        }));
+    }
+    let Some(first) = read_next_chunk(&mut response).await? else {
+        return Ok(Bytes::new());
+    };
+    if first.len() > limit {
+        return Err(ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge {
+            limit,
+        }));
+    }
+    let Some(second) = read_next_chunk(&mut response).await? else {
+        return Ok(first);
+    };
+    let combined = first.len().saturating_add(second.len());
+    if combined > limit {
+        return Err(ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge {
+            limit,
+        }));
+    }
+    let capacity = initial_content_len
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(combined)
+        .min(limit)
+        .min(64 * 1024)
+        .max(combined);
+    let mut buffer = BytesMut::with_capacity(capacity);
+    buffer.extend_from_slice(&first);
+    buffer.extend_from_slice(&second);
+    while let Some(chunk) = read_next_chunk(&mut response).await? {
+        append_bounded(&mut buffer, &chunk, limit)?;
+    }
+    Ok(buffer.freeze())
+}
+
+async fn read_next_chunk(response: &mut reqwest::Response) -> Result<Option<Bytes>, ApiError> {
+    response.chunk().await.map_err(|err| {
         ApiError::OutcomeUnknown(UnknownOutcome::Transport {
             detail: err.to_string(),
         })
-    })? {
-        if buffer.len().saturating_add(chunk.len()) > limit {
-            return Err(ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge {
-                limit,
-            }));
-        }
-        buffer.extend_from_slice(&chunk);
+    })
+}
+
+fn append_bounded(buffer: &mut BytesMut, chunk: &[u8], limit: usize) -> Result<(), ApiError> {
+    if buffer.len().saturating_add(chunk.len()) > limit {
+        return Err(ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge {
+            limit,
+        }));
     }
-    Ok(buffer.freeze())
+    buffer.extend_from_slice(chunk);
+    Ok(())
 }

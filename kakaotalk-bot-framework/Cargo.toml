@@ -21,9 +21,11 @@ client = ["kakaotalk-bot/client", "kakaotalk-bot-runtime/client"]
 webhook = ["kakaotalk-bot/webhook", "kakaotalk-bot-runtime/webhook"]
 gateway = ["kakaotalk-bot/gateway", "kakaotalk-bot-runtime/gateway"]
 rustls = ["kakaotalk-bot/rustls", "kakaotalk-bot-runtime/rustls"]
+macros = ["dep:kakaotalk-bot-macros"]
 
 [dependencies]
 kakaotalk-bot = { workspace = true, default-features = false }
+kakaotalk-bot-macros = { workspace = true, optional = true }
 kakaotalk-bot-runtime = { workspace = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }

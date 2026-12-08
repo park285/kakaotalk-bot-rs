@@ -98,9 +98,9 @@ pub struct Gateway {
     needs_flush: bool,
     pending_signals: VecDeque<Signal>,
     pending_terminal: Option<GatewayError>,
-    heartbeat_sleep: Option<Pin<Box<Sleep>>>,
-    handshake_sleep: Option<Pin<Box<Sleep>>>,
-    reconnect_sleep: Option<Pin<Box<Sleep>>>,
+    heartbeat_sleep: ReusableSleep,
+    handshake_sleep: ReusableSleep,
+    reconnect_sleep: ReusableSleep,
     terminated: bool,
 }
 
@@ -139,9 +139,9 @@ impl Gateway {
             needs_flush: false,
             pending_signals: VecDeque::new(),
             pending_terminal: None,
-            heartbeat_sleep: None,
-            handshake_sleep: None,
-            reconnect_sleep: None,
+            heartbeat_sleep: ReusableSleep::new(),
+            handshake_sleep: ReusableSleep::new(),
+            reconnect_sleep: ReusableSleep::new(),
             terminated: false,
         };
         let connected_actions = gateway.machine.on_connected();
@@ -152,6 +152,10 @@ impl Gateway {
 
     pub fn session(&self) -> Option<SessionState> {
         self.machine.session()
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.machine.session_id()
     }
 
     pub fn bot_id(&self) -> Option<&str> {
@@ -197,16 +201,15 @@ impl Gateway {
                 reason: "connection closed during handshake".to_owned(),
             });
         };
-        if let Some(sleep) = self.handshake_sleep.as_mut() {
-            tokio::select! {
-                item = ws.next() => Ok(item),
-                () = sleep.as_mut() => Err(GatewayError::HandshakeClosed {
+        tokio::select! {
+            item = ws.next() => Ok(item),
+            () = self.handshake_sleep.wait() => {
+                self.handshake_sleep.disarm();
+                Err(GatewayError::HandshakeClosed {
                     code: None,
                     reason: "gateway handshake timed out".to_owned(),
-                }),
+                })
             }
-        } else {
-            Ok(ws.next().await)
         }
     }
 
@@ -262,8 +265,8 @@ impl Gateway {
             result = flush_ws_writes(ws, &mut self.pending_writes, &mut self.needs_flush) => {
                 ConnectedEvent::Flushed(result)
             }
-            () = sleep_or_pending(self.heartbeat_sleep.as_mut()) => ConnectedEvent::HeartbeatTick,
-            () = sleep_or_pending(self.handshake_sleep.as_mut()) => ConnectedEvent::HandshakeTimeout,
+            () = self.heartbeat_sleep.wait() => ConnectedEvent::HeartbeatTick,
+            () = self.handshake_sleep.wait() => ConnectedEvent::HandshakeTimeout,
         };
         self.dispatch_connected_event(event);
     }
@@ -274,8 +277,8 @@ impl Gateway {
         };
         let event = tokio::select! {
             frame = ws.next() => ConnectedEvent::Frame(frame),
-            () = sleep_or_pending(self.heartbeat_sleep.as_mut()) => ConnectedEvent::HeartbeatTick,
-            () = sleep_or_pending(self.handshake_sleep.as_mut()) => ConnectedEvent::HandshakeTimeout,
+            () = self.heartbeat_sleep.wait() => ConnectedEvent::HeartbeatTick,
+            () = self.handshake_sleep.wait() => ConnectedEvent::HandshakeTimeout,
         };
         self.dispatch_connected_event(event);
     }
@@ -287,12 +290,12 @@ impl Gateway {
                 self.handle_transport_drop(None, err.to_string());
             }
             ConnectedEvent::HeartbeatTick => {
-                self.heartbeat_sleep = None;
+                self.heartbeat_sleep.disarm();
                 let actions = self.machine.on_heartbeat_tick();
                 self.apply_actions(actions);
             }
             ConnectedEvent::HandshakeTimeout => {
-                self.handshake_sleep = None;
+                self.handshake_sleep.disarm();
                 let actions = self.machine.on_handshake_timeout();
                 self.apply_actions(actions);
             }
@@ -302,10 +305,7 @@ impl Gateway {
 
     async fn poll_reconnect(&mut self) {
         if self.pending_connect.is_none() {
-            if let Some(sleep) = self.reconnect_sleep.as_mut() {
-                sleep.as_mut().await;
-                self.reconnect_sleep = None;
-            }
+            self.reconnect_sleep.wait_if_armed().await;
             self.pending_connect = Some(self.start_connect_future());
         }
         let Some(connect_fut) = self.pending_connect.as_mut() else {
@@ -384,21 +384,18 @@ impl Gateway {
                 self.needs_flush = true;
             }
             Action::ScheduleHeartbeat(delay) => {
-                self.heartbeat_sleep =
-                    Some(Box::pin(tokio::time::sleep_until(Instant::now() + delay)));
+                self.heartbeat_sleep.schedule(Instant::now() + delay);
             }
-            Action::CancelHeartbeat => self.heartbeat_sleep = None,
+            Action::CancelHeartbeat => self.heartbeat_sleep.disarm(),
             Action::ScheduleHandshakeTimeout(delay) => {
-                self.handshake_sleep =
-                    Some(Box::pin(tokio::time::sleep_until(Instant::now() + delay)));
+                self.handshake_sleep.schedule(Instant::now() + delay);
             }
-            Action::CancelHandshakeTimeout => self.handshake_sleep = None,
+            Action::CancelHandshakeTimeout => self.handshake_sleep.disarm(),
             Action::CloseConnection => {
                 self.handle_transport_drop(None, "gateway timer expired".to_owned());
             }
             Action::ReconnectAfter(delay) => {
-                self.reconnect_sleep =
-                    Some(Box::pin(tokio::time::sleep_until(Instant::now() + delay)));
+                self.reconnect_sleep.schedule(Instant::now() + delay);
             }
             Action::Emit(signal) => self.pending_signals.push_back(signal),
             Action::Terminate(err) => self.enter_terminal(err),
@@ -410,9 +407,9 @@ impl Gateway {
         self.pending_connect = None;
         self.pending_writes.clear();
         self.needs_flush = false;
-        self.heartbeat_sleep = None;
-        self.handshake_sleep = None;
-        self.reconnect_sleep = None;
+        self.heartbeat_sleep.clear();
+        self.handshake_sleep.clear();
+        self.reconnect_sleep.clear();
         self.lease = None;
         self.pending_terminal = Some(err);
     }
@@ -422,6 +419,57 @@ impl Gateway {
             return Ok(());
         };
         flush_ws_writes(ws, &mut self.pending_writes, &mut self.needs_flush).await
+    }
+}
+
+struct ReusableSleep {
+    sleep: Option<Pin<Box<Sleep>>>,
+    armed: bool,
+}
+
+impl ReusableSleep {
+    const fn new() -> Self {
+        Self {
+            sleep: None,
+            armed: false,
+        }
+    }
+
+    fn schedule(&mut self, deadline: Instant) {
+        if let Some(existing) = self.sleep.as_mut() {
+            existing.as_mut().reset(deadline);
+        } else {
+            self.sleep = Some(Box::pin(tokio::time::sleep_until(deadline)));
+        }
+        self.armed = true;
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    fn clear(&mut self) {
+        self.armed = false;
+        self.sleep = None;
+    }
+
+    async fn wait(&mut self) {
+        if self.armed
+            && let Some(timer) = self.sleep.as_mut()
+        {
+            timer.as_mut().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    async fn wait_if_armed(&mut self) {
+        if self.armed
+            && let Some(timer) = self.sleep.as_mut()
+        {
+            timer.as_mut().await;
+            self.armed = false;
+        }
     }
 }
 
@@ -446,13 +494,6 @@ async fn flush_ws_writes(
         .map_err(|err| ws_connect_error(&err))?;
     *needs_flush = false;
     Ok(())
-}
-
-async fn sleep_or_pending(sleep: Option<&mut Pin<Box<Sleep>>>) {
-    match sleep {
-        Some(timer) => timer.as_mut().await,
-        None => std::future::pending().await,
-    }
 }
 
 fn ws_connect_error(err: &tokio_tungstenite::tungstenite::Error) -> GatewayError {

@@ -1,0 +1,168 @@
+#[cfg(test)]
+mod harness_integration {
+    use std::time::Duration;
+
+    use kakaotalk_bot::model::BotToken;
+    use kakaotalk_bot_framework::bot::Bot;
+    use kakaotalk_bot_framework::context::Context;
+    use kakaotalk_bot_framework::dispatcher::DispatchOutcome;
+    use kakaotalk_bot_test::TestBotHarness;
+
+    #[tokio::test]
+    async fn harness_drives_bot_commands_and_clock_without_network() {
+        let token = BotToken::new("test-token").expect("token");
+        let bot = Bot::with_state(token, "v1")
+            .command("ping", |ctx: Context<&'static str>| async move {
+                format!("pong:{}", ctx.state())
+            })
+            .on_chat_join(|_ctx: Context<&'static str>| async { "welcome" });
+
+        let harness = TestBotHarness::from_bot(bot).expect("harness");
+        let out = harness.send_message("room-1", "user-1", "/ping").await;
+        assert!(matches!(out, DispatchOutcome::Handled { .. }));
+        harness.assert_callback_count(1);
+        harness.assert_last_callback_contains("pong:v1");
+        assert_eq!(harness.recorded_callback_texts(), vec!["pong:v1"]);
+
+        let join = harness.event_builder().chat_join("room-1", "user-2");
+        let _ = harness.send_envelope(join).await;
+        harness.assert_callback_count(2);
+        harness.assert_last_callback_contains("welcome");
+
+        harness.advance_clock(Duration::from_secs(301));
+        let expired = harness
+            .event_builder()
+            .received_at(harness.now() - Duration::from_secs(301))
+            .message_create("room-1", "user-1", "/ping");
+        let _ = harness.send_envelope(expired).await;
+        harness.assert_callback_count(2);
+    }
+
+    #[tokio::test]
+    async fn event_builder_covers_lifecycle_and_unrecognized_events() {
+        let token = BotToken::new("ev-token").expect("token");
+        let bot = Bot::builder(token)
+            .on_entrance(|_ctx: Context| async { "entered" })
+            .on_leave(|_ctx: Context| async {})
+            .on_ad_reward(|_ctx: Context| async { "rewarded" });
+        let harness = TestBotHarness::from_bot(bot).expect("harness");
+
+        let _ = harness
+            .send_envelope(harness.event_builder().entrance("r1", "u1"))
+            .await;
+        let _ = harness
+            .send_envelope(harness.event_builder().leave("r1"))
+            .await;
+        let _ = harness
+            .send_envelope(harness.event_builder().ad_reward("r1", "u2"))
+            .await;
+        let unknown = harness
+            .event_builder()
+            .unrecognized("FUTURE_EVENT", serde_json::json!({ "ok": true }));
+        let outcome = harness.send_envelope(unknown).await;
+        assert!(matches!(outcome, DispatchOutcome::Unhandled));
+        assert_eq!(
+            harness.recorded_callback_texts(),
+            vec!["entered", "rewarded"]
+        );
+    }
+
+    #[cfg(feature = "webhook")]
+    #[tokio::test]
+    async fn webhook_request_builder_drives_bot_webhook_bridge() {
+        use std::sync::Arc;
+
+        use http::StatusCode;
+        use kakaotalk_bot::webhook::HeaderAuth;
+        use kakaotalk_bot_runtime::egress::{MockSender, Sender};
+        use kakaotalk_bot_test::{WebhookRequestBuilder, message_webhook_payload};
+
+        let token = BotToken::new("wh-token").expect("token");
+        let mock = MockSender::new();
+        let bridge = Bot::builder(token)
+            .command("hi", |_ctx: Context| async { "hello" })
+            .build_webhook_bridge(
+                HeaderAuth::required([("x-secret", "s1")]).expect("auth"),
+                Sender::from_mock(Arc::clone(&mock)),
+            )
+            .expect("bridge");
+
+        let req = WebhookRequestBuilder::post_json(message_webhook_payload("r1", "u1", "/hi"))
+            .header("Content-Type", "application/json")
+            .header("x-secret", "s1")
+            .build();
+        let (resp, _) = bridge.handle(req).await;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[cfg(feature = "gateway")]
+    struct NotifySink {
+        admitted: std::sync::Arc<tokio::sync::Notify>,
+    }
+
+    #[cfg(feature = "gateway")]
+    impl kakaotalk_bot_runtime::ingress::EventSink for NotifySink {
+        fn admit(
+            &self,
+            _envelope: kakaotalk_bot_runtime::ingress::EventEnvelope,
+        ) -> impl Future<
+            Output = Result<
+                kakaotalk_bot_runtime::ingress::AdmissionOutcome,
+                kakaotalk_bot_runtime::ingress::SinkError,
+            >,
+        > + Send {
+            let admitted = std::sync::Arc::clone(&self.admitted);
+            async move {
+                admitted.notify_one();
+                Ok(kakaotalk_bot_runtime::ingress::AdmissionOutcome::Accepted)
+            }
+        }
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn test_gateway_server_drives_bot_runtime_end_to_end() {
+        use std::sync::Arc;
+
+        use kakaotalk_bot::gateway::GatewayConfig;
+        use kakaotalk_bot_runtime::runtime::BotRuntime;
+        use kakaotalk_bot_test::TestGatewayServer;
+        use tokio::sync::Notify;
+
+        let server = TestGatewayServer::bind().await;
+        let url = server.url();
+        let admitted = Arc::new(Notify::new());
+        let shutdown_signal = Arc::clone(&admitted);
+
+        let server_task = tokio::spawn(async move {
+            let mut conn = server.accept().await;
+            conn.send_hello(50).await;
+            let _ = conn.expect_identify().await;
+            conn.send_ready("sess-test", "bot-test").await;
+            conn.expect_heartbeat_and_ack().await;
+            conn.send_message_dispatch(1, "room-1", "/ping").await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            conn.close(1000, "done").await;
+        });
+
+        let runtime = BotRuntime::builder(
+            BotToken::new("gw-test-tok").expect("tok"),
+            Arc::new(NotifySink { admitted }),
+        )
+        .gateway_config(GatewayConfig::new().with_url(url))
+        .build()
+        .expect("runtime");
+
+        let report = tokio::time::timeout(
+            Duration::from_secs(5),
+            runtime.run_until(async move {
+                shutdown_signal.notified().await;
+            }),
+        )
+        .await
+        .expect("runtime did not complete in time")
+        .expect("run ok");
+        assert_eq!(report.admitted, 1);
+        server_task.abort();
+    }
+}

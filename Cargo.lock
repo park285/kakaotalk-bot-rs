@@ -656,10 +656,24 @@ name = "kakaotalk-bot-framework"
 version = "0.1.1"
 dependencies = [
  "kakaotalk-bot",
+ "kakaotalk-bot-macros",
  "kakaotalk-bot-runtime",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "kakaotalk-bot-macros"
+version = "0.1.1"
+dependencies = [
+ "kakaotalk-bot-framework",
+ "kakaotalk-bot-runtime",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 3.0.10",
  "tokio",
 ]
 
@@ -676,6 +690,22 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "kakaotalk-bot-test"
+version = "0.1.1"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "kakaotalk-bot",
+ "kakaotalk-bot-framework",
+ "kakaotalk-bot-runtime",
+ "serde_json",
  "tokio",
  "tokio-tungstenite",
 ]

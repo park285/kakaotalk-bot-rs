@@ -475,7 +475,7 @@ impl<H: LifecycleHook> PumpState<'_, H> {
         let epoch = self.tracker.epoch();
         let mut envelope = EventEnvelope::new(dispatch, IngressSource::Gateway, self.clock.now());
         envelope.bot_instance.clone_from(&self.bot_instance);
-        envelope.session_id = self.gateway.session().map(|s| s.session_id);
+        envelope.session_id = self.gateway.session_id().map(str::to_owned);
         envelope.session_generation = generation;
 
         if let Some(sequence) = seq {

@@ -12,7 +12,9 @@ pub use kakaotalk_bot;
 pub use kakaotalk_bot_runtime;
 
 pub use crate::bot::{Bot, BotError};
-pub use crate::command::{CommandParseError, CommandParser, ParsedCommand, sync_commands};
+pub use crate::command::{
+    CommandDecodeError, CommandParseError, CommandParser, ParsedCommand, sync_commands,
+};
 pub use crate::context::{Context, EventMeta};
 pub use crate::dispatcher::{DispatchOutcome, DispatchPolicy, Dispatcher, ErrorReplyPolicy};
 pub use crate::middleware::{Middleware, MiddlewareOutcome};
@@ -24,3 +26,5 @@ pub use crate::router::{Router, RouterError};
 pub use crate::state::{
     Dialogue, DialogueScope, DialogueStore, DialogueStoreError, MemoryDialogueStore,
 };
+#[cfg(feature = "macros")]
+pub use kakaotalk_bot_macros::{BotCommand, bot_command};

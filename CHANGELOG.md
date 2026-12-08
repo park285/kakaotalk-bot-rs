@@ -2,6 +2,11 @@
 
 ## 미출시
 
+- `kakaotalk-bot-macros` 선택 크레이트 추가: `#[derive(BotCommand)]`(단위·나머지 인자·이름 있는 `FromStr` 필드 및 `Option<T>` 지원, `CommandList` 생성)와 `#[bot_command(...)]` 라우터 등록 헬퍼 매크로 구현 (`kakaotalk-bot-framework`의 선택 기능 `macros`로 재노출).
+- `kakaotalk-bot-test` 선택 크레이트 추가: `EventBuilder`, `TestBotHarness`, `WebhookRequestBuilder`, `TestGatewayServer` 오프라인 테스트 도구 구현.
+- 구현 최적화: `Client` 단일 청크 무복사 본문 수신 및 `Content-Length` 조기 초과 차단, `Gateway` 핀 `Sleep` 타이머 재사용 및 `session_id(&self)` 참조 조회, `Dispatcher` 이벤트당 더미 `Context` 할당 제거·`Arc<str>` 방 키 공유·`TaskTracker` 핸들 정리 분할 상환, `CommandParser` 빈 인자 고속 경로 적용.
+- 추가 문서화: [docs/architecture.md](docs/architecture.md), [docs/embedded-guide.md](docs/embedded-guide.md), [docs/framework-guide.md](docs/framework-guide.md), [docs/testing-guide.md](docs/testing-guide.md) 작성 및 `README.md`·`Makefile` feature matrix 갱신.
+
 ## v0.1.1 - 2026-12-09
 
 - `kakaotalk-bot`: `CallbackToken::remaining_ttl_at`, `RejectedError::new`, 게이트웨이 `ResumePolicy::{ReceivedSequence, ExplicitCheckpoint}` 및 `Gateway::acknowledge_sequence` 추가, `Phase::Resuming` 중 `OP_READY` 세션 처리 정리 및 `SessionState`/`Signal::UnrecognizedFrame` `Debug` 민감 정보 마스킹 적용.

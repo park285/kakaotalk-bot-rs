@@ -171,6 +171,10 @@ impl StateMachine {
         self.session.clone()
     }
 
+    pub fn session_id(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.session_id.as_str())
+    }
+
     pub fn bot_id(&self) -> Option<&str> {
         self.bot_id.as_deref()
     }

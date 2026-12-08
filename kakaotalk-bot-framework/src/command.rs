@@ -13,6 +13,26 @@ pub enum CommandParseError {
     UnterminatedQuote,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum CommandDecodeError {
+    #[error(transparent)]
+    Parse(#[from] CommandParseError),
+    #[error("unknown command: {name}")]
+    UnknownCommand { name: String },
+    #[error("command `{command}` missing required argument `{field}`")]
+    MissingArgument {
+        command: &'static str,
+        field: &'static str,
+    },
+    #[error("command `{command}` invalid argument `{field}`: {detail}")]
+    InvalidArgument {
+        command: &'static str,
+        field: &'static str,
+        detail: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedCommand {
     pub name: String,
@@ -74,7 +94,10 @@ fn split_command_name(body: &str) -> (&str, &str) {
 }
 
 fn tokenize_args(raw: &str) -> Result<Vec<String>, CommandParseError> {
-    let mut args = Vec::new();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = Vec::with_capacity(4);
     let mut current = String::new();
     let mut in_quotes = false;
     let mut chars = raw.chars();

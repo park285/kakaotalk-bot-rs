@@ -119,8 +119,8 @@ pub(super) fn build_session_record(
     gateway: &Gateway,
     tracker: &SequenceTracker,
 ) -> Option<SessionRecord> {
-    gateway.session().map(|session| SessionRecord {
-        session_id: session.session_id,
+    gateway.session_id().map(|session_id| SessionRecord {
+        session_id: session_id.to_owned(),
         committed_sequence: tracker.committed_sequence(),
         generation: tracker.generation(),
     })

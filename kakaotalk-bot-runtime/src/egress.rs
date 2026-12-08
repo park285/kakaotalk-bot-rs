@@ -321,6 +321,14 @@ impl Sender {
         self
     }
 
+    #[cfg_attr(
+        not(feature = "client"),
+        allow(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "public async signature stays consistent without the client feature"
+        )
+    )]
     pub async fn reply(
         &self,
         mut permit: CallbackPermit,
@@ -349,6 +357,14 @@ impl Sender {
         CallbackAttempt { outcome, permit }
     }
 
+    #[cfg_attr(
+        not(feature = "client"),
+        allow(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "public async signature stays consistent without the client feature"
+        )
+    )]
     pub async fn send_message(
         &self,
         group_key: &BotGroupKey,
@@ -364,6 +380,14 @@ impl Sender {
         }
     }
 
+    #[cfg_attr(
+        not(feature = "client"),
+        allow(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "public async signature stays consistent without the client feature"
+        )
+    )]
     pub async fn commands(&self) -> Result<Vec<UtteranceResponse>, DeliveryOutcome> {
         match &self.backend {
             #[cfg(feature = "client")]
@@ -372,6 +396,14 @@ impl Sender {
         }
     }
 
+    #[cfg_attr(
+        not(feature = "client"),
+        allow(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "public async signature stays consistent without the client feature"
+        )
+    )]
     pub async fn update_commands(
         &self,
         commands: &CommandList,
@@ -386,6 +418,14 @@ impl Sender {
         }
     }
 
+    #[cfg_attr(
+        not(feature = "client"),
+        allow(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "public async signature stays consistent without the client feature"
+        )
+    )]
     pub async fn guide(&self) -> Result<Guide, DeliveryOutcome> {
         match &self.backend {
             #[cfg(feature = "client")]
@@ -394,6 +434,14 @@ impl Sender {
         }
     }
 
+    #[cfg_attr(
+        not(feature = "client"),
+        allow(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            reason = "public async signature stays consistent without the client feature"
+        )
+    )]
     pub async fn update_guide(&self, contents: &str) -> Result<Guide, DeliveryOutcome> {
         match &self.backend {
             #[cfg(feature = "client")]

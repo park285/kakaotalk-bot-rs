@@ -25,6 +25,12 @@ rust-features:
 	cargo test -p kakaotalk-bot-framework --locked --no-default-features --features client,rustls
 	cargo test -p kakaotalk-bot-framework --locked --no-default-features --features webhook
 	cargo test -p kakaotalk-bot-framework --locked --no-default-features --features gateway,rustls
+	cargo test -p kakaotalk-bot-framework --locked --no-default-features --features macros
+	cargo test -p kakaotalk-bot-macros --locked
+	cargo test -p kakaotalk-bot-test --locked --no-default-features
+	cargo test -p kakaotalk-bot-test --locked --no-default-features --features webhook
+	cargo test -p kakaotalk-bot-test --locked --no-default-features --features gateway
+	cargo test -p kakaotalk-bot-test --locked --no-default-features --features client,rustls
 	cargo check --workspace --examples --locked
 
 .PHONY: rust-audit

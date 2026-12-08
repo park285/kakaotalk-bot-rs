@@ -1,0 +1,63 @@
+[package]
+name = "kakaotalk-bot-test"
+version = "0.1.1"
+description = "Offline fixtures, mock gateway/webhook servers, and test harness for kakaotalk-bot"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+keywords = ["kakaotalk", "kakao", "bot", "testing", "mock"]
+categories = ["api-bindings", "development-tools::testing"]
+
+[lib]
+name = "kakaotalk_bot_test"
+path = "src/lib.rs"
+
+[features]
+default = ["webhook", "gateway"]
+client = [
+    "kakaotalk-bot/client",
+    "kakaotalk-bot-runtime/client",
+    "kakaotalk-bot-framework/client",
+]
+webhook = [
+    "kakaotalk-bot/webhook",
+    "kakaotalk-bot-runtime/webhook",
+    "kakaotalk-bot-framework/webhook",
+    "dep:bytes",
+    "dep:http",
+    "dep:http-body-util",
+]
+gateway = [
+    "kakaotalk-bot/gateway",
+    "kakaotalk-bot-runtime/gateway",
+    "kakaotalk-bot-framework/gateway",
+    "dep:futures-util",
+    "dep:tokio",
+    "dep:tokio-tungstenite",
+]
+rustls = [
+    "kakaotalk-bot/rustls",
+    "kakaotalk-bot-runtime/rustls",
+    "kakaotalk-bot-framework/rustls",
+]
+
+[dependencies]
+bytes = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+kakaotalk-bot = { workspace = true, default-features = false }
+kakaotalk-bot-framework = { workspace = true, default-features = false }
+kakaotalk-bot-runtime = { workspace = true, default-features = false }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"], optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+
+[lints]
+workspace = true

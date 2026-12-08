@@ -69,10 +69,16 @@ pub enum DispatchOutcome {
 }
 
 #[derive(Debug)]
+struct TrackedHandles {
+    handles: Vec<AbortHandle>,
+    next_prune_at: usize,
+}
+
+#[derive(Debug)]
 struct TaskTracker {
     active_count: AtomicUsize,
     idle_notify: Notify,
-    handles: std::sync::Mutex<Vec<AbortHandle>>,
+    handles: std::sync::Mutex<TrackedHandles>,
 }
 
 impl TaskTracker {
@@ -80,7 +86,10 @@ impl TaskTracker {
         Self {
             active_count: AtomicUsize::new(0),
             idle_notify: Notify::new(),
-            handles: std::sync::Mutex::new(Vec::new()),
+            handles: std::sync::Mutex::new(TrackedHandles {
+                handles: Vec::new(),
+                next_prune_at: 32,
+            }),
         }
     }
 
@@ -96,8 +105,11 @@ impl TaskTracker {
             .handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|existing| !existing.is_finished());
-        guard.push(handle);
+        if guard.handles.len() >= guard.next_prune_at {
+            guard.handles.retain(|existing| !existing.is_finished());
+            guard.next_prune_at = guard.handles.len().saturating_mul(2).max(32);
+        }
+        guard.handles.push(handle);
     }
 
     fn is_idle(&self) -> bool {
@@ -109,9 +121,10 @@ impl TaskTracker {
             .handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for handle in guard.drain(..) {
+        for handle in guard.handles.drain(..) {
             handle.abort();
         }
+        guard.next_prune_at = 32;
     }
 }
 
@@ -129,7 +142,7 @@ impl Drop for ActiveTaskGuard {
 
 #[derive(Debug)]
 struct RoomQueues {
-    rooms: HashMap<String, VecDeque<EventEnvelope>>,
+    rooms: HashMap<Arc<str>, VecDeque<EventEnvelope>>,
 }
 
 impl RoomQueues {
@@ -165,27 +178,23 @@ impl<S> Clone for DispatchCore<S> {
 
 impl<S: Send + Sync + 'static> DispatchCore<S> {
     async fn execute(&self, envelope: EventEnvelope) -> DispatchOutcome {
-        let (mut ctx, permit_slot) = Context::from_envelope(
+        let (ctx, permit_slot) = Context::from_envelope(
             envelope,
             Arc::clone(&self.state),
             self.sender.clone(),
             Arc::clone(&self.clock),
         );
         let meta = ctx.meta().clone();
-        let outcome = self.run_pipeline(&mut ctx, &permit_slot).await;
+        let outcome = self.run_pipeline(ctx, &permit_slot).await;
         for mw in self.router.middlewares().iter().rev() {
             mw.after(&meta, &outcome).await;
         }
         outcome
     }
 
-    async fn run_pipeline(
-        &self,
-        ctx: &mut Context<S>,
-        permit_slot: &PermitSlot,
-    ) -> DispatchOutcome {
+    async fn run_pipeline(&self, mut ctx: Context<S>, permit_slot: &PermitSlot) -> DispatchOutcome {
         for mw in self.router.middlewares() {
-            if let MiddlewareOutcome::ShortCircuit(resp) = mw.before(ctx).await {
+            if let MiddlewareOutcome::ShortCircuit(resp) = mw.before(&mut ctx).await {
                 let delivery = send_if_available(permit_slot, resp).await;
                 return DispatchOutcome::ShortCircuited { delivery };
             }
@@ -196,8 +205,7 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
         if let Some(cmd) = parsed {
             ctx.set_command(cmd);
         }
-        let owned = std::mem::replace(ctx, dummy_context(ctx));
-        self.invoke_with_budget(handler, owned, permit_slot).await
+        self.invoke_with_budget(handler, ctx, permit_slot).await
     }
 
     async fn effective_timeout(&self, permit_slot: &PermitSlot) -> Duration {
@@ -240,27 +248,6 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
         let reply = SkillResponse::simple_text(message.clone());
         send_if_available(permit_slot, Some(reply)).await
     }
-}
-
-fn dummy_context<S>(ctx: &Context<S>) -> Context<S> {
-    let envelope = EventEnvelope::new(
-        kakaotalk_bot::event::Dispatch {
-            sequence: None,
-            event: kakaotalk_bot::event::Event::Unrecognized {
-                kind: String::new(),
-                data: serde_json::Value::Null,
-            },
-        },
-        ctx.meta().source,
-        ctx.meta().received_at,
-    );
-    let (replacement, _) = Context::from_envelope(
-        envelope,
-        Arc::clone(ctx.state()),
-        ctx.sender().clone(),
-        Arc::new(SystemClock),
-    );
-    replacement
 }
 
 async fn send_if_available(
@@ -371,12 +358,12 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
         envelope: EventEnvelope,
         room_queue_capacity: usize,
     ) -> AdmissionOutcome {
-        let room_key = room_key_for(&envelope);
         let mut guard = self.rooms.lock().await;
-        if let Some(queue) = guard.rooms.get_mut(&room_key) {
+        let room_key_ref = room_key_str(&envelope);
+        if let Some(queue) = guard.rooms.get_mut(room_key_ref) {
             if queue.len() >= room_queue_capacity {
                 return AdmissionOutcome::Rejected {
-                    reason: format!("room queue full for {room_key}"),
+                    reason: format!("room queue full for {room_key_ref}"),
                 };
             }
             queue.push_back(envelope);
@@ -387,16 +374,17 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
                 reason: "max active rooms limit reached".to_owned(),
             };
         }
-        let mut queue = VecDeque::new();
+        let room_key: Arc<str> = Arc::from(room_key_ref);
+        let mut queue = VecDeque::with_capacity(room_queue_capacity.min(8));
         queue.push_back(envelope);
-        guard.rooms.insert(room_key.clone(), queue);
+        guard.rooms.insert(Arc::clone(&room_key), queue);
         drop(guard);
 
         self.spawn_room_worker(room_key);
         AdmissionOutcome::Accepted
     }
 
-    fn spawn_room_worker(&self, room_key: String) {
+    fn spawn_room_worker(&self, room_key: Arc<str>) {
         let active_guard = self.tracker.enter();
         let core = Arc::clone(&self.core);
         let rooms = Arc::clone(&self.rooms);
@@ -450,7 +438,7 @@ struct RoomWorker<S> {
     core: Arc<DispatchCore<S>>,
     rooms: Arc<Mutex<RoomQueues>>,
     semaphore: Arc<Semaphore>,
-    room_key: String,
+    room_key: Arc<str>,
     _active: ActiveTaskGuard,
 }
 
@@ -516,12 +504,12 @@ const fn policy_concurrency(policy: DispatchPolicy) -> usize {
     }
 }
 
-fn room_key_for(envelope: &EventEnvelope) -> String {
+fn room_key_str(envelope: &EventEnvelope) -> &str {
     envelope
         .dispatch
         .event
         .bot_group_key()
-        .map_or_else(|| "__global__".to_owned(), |key| key.as_str().to_owned())
+        .map_or("__global__", |key| key.as_str())
 }
 
 pub fn event_meta_summary(meta: &EventMeta) -> String {

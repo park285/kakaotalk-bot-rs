@@ -77,6 +77,14 @@ impl fmt::Debug for EventMeta {
     }
 }
 
+pub trait ContextState {
+    type State;
+}
+
+impl<S> ContextState for Context<S> {
+    type State = S;
+}
+
 #[derive(Debug)]
 pub struct Context<S = ()> {
     meta: EventMeta,
