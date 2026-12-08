@@ -2,6 +2,8 @@
 
 카카오톡 봇 API(REST, 웹훅, 게이트웨이)를 감싸는 범용 Rust SDK 저장소입니다. 크레이트 패키지 이름은 `kakaotalk-bot`, 라이브러리 이름은 `kakaotalk_bot`입니다. 설계 배경과 확인 대상 항목은 [docs/design.md](docs/design.md)에 있습니다.
 
+고수준 SDK 및 독립 릴리스 이후 홀로봇 통합 계획은 [고수준 SDK 설계 제안(RFC)](docs/high-level-sdk.md)에서 확인할 수 있습니다. 아직 구현된 기능은 아닙니다.
+
 ## 설치
 
 ```toml
