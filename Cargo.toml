@@ -24,10 +24,10 @@ http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", default-features = false }
 hyper-util = { version = "0.1.21", default-features = false }
-kakaotalk-bot = { path = "kakaotalk-bot", version = "0.1.1" }
-kakaotalk-bot-framework = { path = "kakaotalk-bot-framework", version = "0.1.1" }
-kakaotalk-bot-macros = { path = "kakaotalk-bot-macros", version = "0.1.1" }
-kakaotalk-bot-runtime = { path = "kakaotalk-bot-runtime", version = "0.1.1" }
+kakaotalk-bot = { path = "kakaotalk-bot", version = "0.1.2" }
+kakaotalk-bot-framework = { path = "kakaotalk-bot-framework", version = "0.1.2" }
+kakaotalk-bot-macros = { path = "kakaotalk-bot-macros", version = "0.1.2" }
+kakaotalk-bot-runtime = { path = "kakaotalk-bot-runtime", version = "0.1.2" }
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2"] }
