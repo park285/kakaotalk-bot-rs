@@ -48,9 +48,9 @@ def run_pass(workspace: Path, name: str, selection: tuple[str, ...]) -> list[str
     ]
     print(f"[cargo-clippy-gate] {workspace}: {name}", flush=True)
     result = subprocess.run(command, cwd=workspace, stdout=subprocess.PIPE, text=True, check=False)
-    if result.returncode != 0:
-        return [f"{workspace}: cargo clippy ({name}) exited {result.returncode}"]
     failures = []
+    if result.returncode != 0:
+        failures.append(f"{workspace}: cargo clippy ({name}) exited {result.returncode}")
     for line in result.stdout.splitlines():
         if not line.strip():
             continue
@@ -58,7 +58,7 @@ def run_pass(workspace: Path, name: str, selection: tuple[str, ...]) -> list[str
         if message.get("reason") != "compiler-message":
             continue
         diagnostic = message.get("message") or {}
-        if diagnostic.get("level") != "warning":
+        if diagnostic.get("level") not in {"warning", "error"}:
             continue
         code = (diagnostic.get("code") or {}).get("code")
         kinds = set((message.get("target") or {}).get("kind", []))

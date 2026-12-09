@@ -1,6 +1,6 @@
 [package]
 name = "kakaotalk-bot-macros"
-version = "0.1.2"
+version = "0.1.3"
 description = "Optional derive and attribute macros wrapping kakaotalk-bot-framework command APIs"
 edition.workspace = true
 rust-version.workspace = true

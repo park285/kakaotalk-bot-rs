@@ -354,6 +354,27 @@ mod gateway_machine {
         assert_eq!(machine.session().expect("session").last_sequence, 1);
         machine.acknowledge_sequence(0);
         assert_eq!(machine.session().expect("session").last_sequence, 1);
+        machine.acknowledge_sequence(9);
+        assert_eq!(machine.session().expect("session").last_sequence, 1);
+    }
+
+    #[test]
+    fn session_scoped_acknowledge_ignores_other_sessions() {
+        let events = events_fixture();
+        let token = BotToken::new("test-bot-token").expect("token");
+        let mut machine = StateMachine::with_resume_policy(
+            token,
+            None,
+            kakaotalk_bot::gateway::ResumePolicy::ExplicitCheckpoint,
+        );
+        establish_session(&mut machine);
+        let _ = machine.on_text_frame(&events["gateway_message_create"].to_string(), UNIX_EPOCH);
+        let current = machine.session_id().expect("session id").to_owned();
+
+        machine.acknowledge_session_sequence("previous-session", 1);
+        assert_eq!(machine.session().expect("session").last_sequence, 0);
+        machine.acknowledge_session_sequence(&current, 1);
+        assert_eq!(machine.session().expect("session").last_sequence, 1);
     }
 
     #[test]
@@ -443,6 +464,34 @@ mod gateway_machine {
         let actions = machine.on_text_frame(&event.to_string(), UNIX_EPOCH);
         assert!(actions.iter().any(|a| matches!(a, Action::CloseConnection)));
         assert_eq!(machine.session().expect("session").last_sequence, 1);
+    }
+
+    #[test]
+    fn undecodable_dispatch_consumes_its_sequence() {
+        let mut machine = make_machine(None);
+        establish_session(&mut machine);
+        let mut broken = events_fixture()["gateway_message_create"].clone();
+        broken["s"] = 1.into();
+        broken["d"]
+            .as_object_mut()
+            .expect("payload object")
+            .remove("content");
+        let actions = machine.on_text_frame(&broken.to_string(), UNIX_EPOCH);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Emit(Signal::Dispatch(d))
+                if d.sequence == Some(1)
+                    && matches!(d.event, Event::Unrecognized { ref kind, .. } if kind == "MESSAGE_CREATE")
+        )));
+
+        let mut next = events_fixture()["gateway_message_create"].clone();
+        next["s"] = 2.into();
+        let actions = machine.on_text_frame(&next.to_string(), UNIX_EPOCH);
+        assert!(!actions.iter().any(|a| matches!(a, Action::CloseConnection)));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Emit(Signal::Dispatch(d)) if d.sequence == Some(2)
+        )));
     }
 
     #[test]

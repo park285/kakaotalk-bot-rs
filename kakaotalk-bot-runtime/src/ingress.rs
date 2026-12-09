@@ -1,5 +1,6 @@
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Poll, Waker};
 use std::time::SystemTime;
 
 use kakaotalk_bot::event::{Dispatch, Event};
@@ -84,6 +85,117 @@ pub enum AdmissionOutcome {
     Accepted,
     AlreadyAccepted,
     Rejected { reason: String },
+    Deferred(Completion),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompletionState {
+    Pending,
+    Completed,
+    Abandoned,
+}
+
+#[derive(Debug)]
+struct CompletionShared {
+    state: CompletionState,
+    wakers: Vec<Waker>,
+}
+
+impl CompletionShared {
+    fn poll_settled(&mut self, waker: &Waker) -> Poll<bool> {
+        match self.state {
+            CompletionState::Completed => Poll::Ready(true),
+            CompletionState::Abandoned => Poll::Ready(false),
+            CompletionState::Pending => {
+                if !self.wakers.iter().any(|w| w.will_wake(waker)) {
+                    self.wakers.push(waker.clone());
+                }
+                Poll::Pending
+            }
+        }
+    }
+}
+
+fn lock_shared(shared: &Mutex<CompletionShared>) -> std::sync::MutexGuard<'_, CompletionShared> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Clone)]
+pub struct Completion {
+    shared: Arc<Mutex<CompletionShared>>,
+}
+
+impl Completion {
+    pub fn channel() -> (CompletionNotifier, Self) {
+        let shared = Arc::new(Mutex::new(CompletionShared {
+            state: CompletionState::Pending,
+            wakers: Vec::new(),
+        }));
+        (
+            CompletionNotifier {
+                shared: Some(Arc::clone(&shared)),
+            },
+            Self { shared },
+        )
+    }
+
+    pub async fn wait(&self) -> bool {
+        std::future::poll_fn(|cx| lock_shared(&self.shared).poll_settled(cx.waker())).await
+    }
+}
+
+impl PartialEq for Completion {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+}
+
+impl Eq for Completion {}
+
+impl fmt::Debug for Completion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Completion")
+            .field("state", &lock_shared(&self.shared).state)
+            .finish()
+    }
+}
+
+pub struct CompletionNotifier {
+    shared: Option<Arc<Mutex<CompletionShared>>>,
+}
+
+impl CompletionNotifier {
+    pub fn complete(mut self) {
+        self.settle(CompletionState::Completed);
+    }
+
+    fn settle(&mut self, state: CompletionState) {
+        let Some(shared) = self.shared.take() else {
+            return;
+        };
+        let wakers = {
+            let mut guard = lock_shared(&shared);
+            guard.state = state;
+            std::mem::take(&mut guard.wakers)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+impl Drop for CompletionNotifier {
+    fn drop(&mut self) {
+        self.settle(CompletionState::Abandoned);
+    }
+}
+
+impl fmt::Debug for CompletionNotifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompletionNotifier")
+            .field("settled", &self.shared.is_none())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -202,7 +314,7 @@ impl RecordingLifecycleHook {
     pub fn signals(&self) -> Vec<LifecycleSignal> {
         self.signals
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
 }
@@ -211,7 +323,7 @@ impl LifecycleHook for RecordingLifecycleHook {
     fn on_signal(&self, signal: LifecycleSignal) {
         self.signals
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push(signal);
     }
 }

@@ -88,6 +88,8 @@ mod router_and_commands {
             .expect("parse");
         assert_eq!(parsed.name, "echo");
         assert_eq!(parsed.args, vec!["hello world", "plain", r#"a"b"#]);
+        let empty = parser.parse(r#"!set key "" "" last"#).expect("empty args");
+        assert_eq!(empty.args, vec!["key", "", "", "last"]);
 
         let no_prefix = CommandParser::new("");
         let bare = no_prefix.parse("ping 123").expect("bare");
@@ -135,6 +137,10 @@ mod router_and_commands {
         assert!(matches!(
             Router::<()>::new().command("  ", |_ctx: Context| async { "x" }),
             Err(RouterError::EmptyCommandName)
+        ));
+        assert!(matches!(
+            Router::<()>::new().command("say hi", |_ctx: Context| async { "x" }),
+            Err(RouterError::InvalidCommandName { .. })
         ));
     }
 

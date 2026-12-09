@@ -421,6 +421,12 @@ mod contract_vectors {
             mentions.insert("overflow", MentionTarget::bot_user_key(overflow)),
             Err(LimitError::TooMany { .. })
         ));
+        let bypass = SkillResponse::simple_text("hi")
+            .with_extra_field("mentions", serde_json::json!({"k": {"type": "botUserKey"}}));
+        assert_eq!(
+            bypass.validate(),
+            Err(ValidationError::ReservedExtraField { key: "mentions" })
+        );
         let too_many_cmds = vec![UtteranceRequest::new("cmd", None); limits::MAX_COMMANDS + 1];
         assert!(matches!(
             CommandList::try_from_vec(too_many_cmds),

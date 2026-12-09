@@ -1,5 +1,6 @@
 mod worker;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -279,7 +280,8 @@ where
             overflow_policy: self.overflow_policy,
             admit_timeout: self.admit_timeout,
             bot_instance: self.bot_instance,
-            pending_dispatch: None,
+            pending: VecDeque::new(),
+            pending_capacity: self.queue_capacity,
             overloaded: 0,
         };
         let pump_err = pump.run_loop(shutdown).await;
@@ -339,7 +341,8 @@ struct PumpState<'a, H> {
     overflow_policy: OverflowPolicy,
     admit_timeout: Duration,
     bot_instance: Option<String>,
-    pending_dispatch: Option<PendingDispatch>,
+    pending: VecDeque<PendingDispatch>,
+    pending_capacity: usize,
     overloaded: u64,
 }
 
@@ -366,10 +369,10 @@ impl<H: LifecycleHook> PumpState<'_, H> {
         &mut self,
         shutdown: &mut std::pin::Pin<&mut F>,
     ) -> LoopExit {
-        let has_pending = self.pending_dispatch.is_some();
+        let has_pending = !self.pending.is_empty();
         let pending_deadline = self
-            .pending_dispatch
-            .as_ref()
+            .pending
+            .front()
             .map_or_else(Instant::now, |p| p.deadline);
         tokio::select! {
             () = shutdown.as_mut() => {
@@ -392,7 +395,7 @@ impl<H: LifecycleHook> PumpState<'_, H> {
         let Some(item) = ack else {
             return LoopExit::Error(RuntimeError::WorkerPanicked);
         };
-        self.apply_ack(item);
+        self.apply_ack(&item);
         LoopExit::Continue
     }
 
@@ -400,18 +403,17 @@ impl<H: LifecycleHook> PumpState<'_, H> {
         &mut self,
         permit: Result<mpsc::OwnedPermit<QueuedEnvelope>, mpsc::error::SendError<()>>,
     ) -> LoopExit {
-        let Some(pending) = self.pending_dispatch.take() else {
-            return LoopExit::Continue;
-        };
         let Ok(slot) = permit else {
             return LoopExit::Error(RuntimeError::WorkerPanicked);
         };
-        let _ = slot.send(pending.item);
+        if let Some(pending) = self.pending.pop_front() {
+            let _ = slot.send(pending.item);
+        }
         LoopExit::Continue
     }
 
     fn expire_pending(&mut self) {
-        if let Some(pending) = self.pending_dispatch.take() {
+        if let Some(pending) = self.pending.pop_front() {
             self.record_overload(
                 (
                     pending.item.envelope.session_generation,
@@ -433,7 +435,7 @@ impl<H: LifecycleHook> PumpState<'_, H> {
         }
     }
 
-    fn apply_ack(&mut self, ack: AckOutcome) {
+    fn apply_ack(&mut self, ack: &AckOutcome) {
         let Some(seq) = ack.sequence else {
             return;
         };
@@ -442,11 +444,13 @@ impl<H: LifecycleHook> PumpState<'_, H> {
                 .mark_failed_in_epoch(ack.generation, ack.epoch, seq);
             return;
         }
-        if let Some(committed) = self
-            .tracker
-            .mark_admitted_in_epoch(ack.generation, ack.epoch, seq)
-        {
-            self.gateway.acknowledge_sequence(committed);
+        if let (Some(committed), Some(session_id)) = (
+            self.tracker
+                .mark_admitted_in_epoch(ack.generation, ack.epoch, seq),
+            ack.session_id.as_deref(),
+        ) {
+            self.gateway
+                .acknowledge_session_sequence(session_id, committed);
             self.publish_session();
         }
     }
@@ -494,26 +498,36 @@ impl<H: LifecycleHook> PumpState<'_, H> {
         if let Some(sequence) = seq {
             self.tracker.register(sequence);
         }
-        if self.pending_dispatch.is_some() {
-            self.record_overload((generation, epoch, seq), self.overflow_policy);
+        let item = QueuedEnvelope { envelope, epoch };
+        if !self.pending.is_empty() {
+            self.hold_pending(item);
             return None;
         }
-        let item = QueuedEnvelope { envelope, epoch };
         match self.tx.try_send(item) {
             Ok(()) => None,
             Err(TrySendError::Closed(_)) => Some(RuntimeError::WorkerPanicked),
             Err(TrySendError::Full(full_item)) => {
-                if self.overflow_policy == OverflowPolicy::Backpressure {
-                    self.pending_dispatch = Some(PendingDispatch {
-                        item: full_item,
-                        deadline: Instant::now() + self.admit_timeout,
-                    });
-                } else {
-                    self.record_overload((generation, epoch, seq), OverflowPolicy::RejectNewest);
-                }
+                self.hold_pending(full_item);
                 None
             }
         }
+    }
+
+    fn hold_pending(&mut self, item: QueuedEnvelope) {
+        let backpressure = self.overflow_policy == OverflowPolicy::Backpressure;
+        if backpressure && self.pending.len() < self.pending_capacity {
+            self.pending.push_back(PendingDispatch {
+                item,
+                deadline: Instant::now() + self.admit_timeout,
+            });
+            return;
+        }
+        let tag = (
+            item.envelope.session_generation,
+            item.epoch,
+            item.envelope.dispatch.sequence,
+        );
+        self.record_overload(tag, self.overflow_policy);
     }
 
     fn record_overload(&mut self, tag: (u64, u64, Option<u64>), policy: OverflowPolicy) {

@@ -166,6 +166,109 @@ mod harness_integration {
         server_task.abort();
     }
 
+    #[cfg(feature = "gateway")]
+    async fn serve_one_slow_dispatch(server: kakaotalk_bot_test::TestGatewayServer) {
+        let mut conn = server.accept().await;
+        conn.send_hello(10_000).await;
+        let _ = conn.expect_identify().await;
+        conn.send_ready("sess-drain", "bot-drain").await;
+        conn.send_message_dispatch(1, "room-1", "slow").await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+
+    #[cfg(feature = "gateway")]
+    #[derive(Clone, Default)]
+    struct DrainProbe {
+        entered: std::sync::Arc<tokio::sync::Notify>,
+        release: std::sync::Arc<tokio::sync::Notify>,
+        finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        store: std::sync::Arc<kakaotalk_bot_runtime::session::MemorySessionStore>,
+    }
+
+    #[cfg(feature = "gateway")]
+    impl DrainProbe {
+        async fn handle(self) {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(feature = "gateway")]
+    async fn run_slow_handler_through_shutdown(
+        token: &str,
+        drain: Duration,
+        release_after: Duration,
+    ) -> (kakaotalk_bot_runtime::runtime::ShutdownReport, DrainProbe) {
+        use std::sync::Arc;
+
+        use kakaotalk_bot::gateway::GatewayConfig;
+        use kakaotalk_bot_runtime::egress::{MockSender, Sender};
+        use kakaotalk_bot_test::TestGatewayServer;
+        use tokio::sync::oneshot;
+
+        let server = TestGatewayServer::bind().await;
+        let url = server.url();
+        let server_task = tokio::spawn(serve_one_slow_dispatch(server));
+        let probe = DrainProbe::default();
+        let handler_probe = probe.clone();
+        let bot = Bot::builder(BotToken::new(token).expect("tok"))
+            .on_message(move |_ctx: Context| handler_probe.clone().handle())
+            .gateway_config(GatewayConfig::new().with_url(url))
+            .session_store(Arc::clone(&probe.store))
+            .shutdown_drain_timeout(drain);
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let run = tokio::spawn(bot.run_with_sender_until(
+            Sender::from_mock(MockSender::new()),
+            async move {
+                let _ = stop_rx.await;
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(5), probe.entered.notified())
+            .await
+            .expect("handler starts");
+        let _ = stop_tx.send(());
+        tokio::time::sleep(release_after).await;
+        probe.release.notify_one();
+        let report = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("bot stops")
+            .expect("join")
+            .expect("run ok");
+        server_task.abort();
+        (report, probe)
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bot_commits_work_that_finishes_during_shutdown_drain() {
+        let (report, probe) = run_slow_handler_through_shutdown(
+            "drain-commit-tok",
+            Duration::from_secs(2),
+            Duration::from_millis(100),
+        )
+        .await;
+        assert!(report.drained_cleanly);
+        assert!(probe.finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(probe.store.snapshot().expect("saved").committed_sequence, 1);
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bot_never_finishes_work_it_can_no_longer_commit() {
+        let (report, probe) = run_slow_handler_through_shutdown(
+            "drain-abort-tok",
+            Duration::from_millis(300),
+            Duration::from_millis(450),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!report.drained_cleanly);
+        assert!(!probe.finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(probe.store.snapshot().expect("saved").committed_sequence, 0);
+    }
+
     #[test]
     fn event_builder_diagnostics_hide_credentials() {
         let builder = kakaotalk_bot_test::EventBuilder::new()

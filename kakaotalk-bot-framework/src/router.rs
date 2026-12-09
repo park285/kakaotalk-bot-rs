@@ -19,6 +19,8 @@ type MiddlewareList<S> = [Arc<dyn Middleware<S>>];
 pub enum RouterError {
     #[error("command name must not be empty")]
     EmptyCommandName,
+    #[error("command name must not contain whitespace: {name:?}")]
+    InvalidCommandName { name: String },
     #[error("duplicate command handler registered: {name}")]
     DuplicateCommand { name: String },
     #[error("duplicate event handler registered: {kind}")]
@@ -103,6 +105,11 @@ impl<S: Send + Sync + 'static> Router<S> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Err(RouterError::EmptyCommandName);
+        }
+        if trimmed.contains(char::is_whitespace) {
+            return Err(RouterError::InvalidCommandName {
+                name: trimmed.to_owned(),
+            });
         }
         let key = trimmed.to_owned();
         if self.commands.contains_key(&key) {

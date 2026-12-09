@@ -16,8 +16,15 @@ mod dispatcher_and_bot {
     use kakaotalk_bot_runtime::clock::{Clock, FixedClock};
     use kakaotalk_bot_runtime::egress::{MockSender, Sender};
     use kakaotalk_bot_runtime::ingress::{
-        AdmissionOutcome, EventEnvelope, EventSink, IngressSource,
+        AdmissionOutcome, Completion, EventEnvelope, EventSink, IngressSource,
     };
+
+    fn deferred(outcome: AdmissionOutcome) -> Completion {
+        match outcome {
+            AdmissionOutcome::Deferred(completion) => completion,
+            other => panic!("expected deferred admission, got {other:?}"),
+        }
+    }
 
     fn msg_envelope(room: &str, content: &str, received_at: SystemTime) -> EventEnvelope {
         let raw = serde_json::json!({
@@ -210,8 +217,13 @@ mod dispatcher_and_bot {
 
         let now = SystemTime::now();
         let first = dispatcher.admit(msg_envelope("room-a", "first", now)).await;
-        assert_eq!(first.expect("admit"), AdmissionOutcome::Accepted);
+        let first = deferred(first.expect("admit"));
         entered.notified().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), first.wait())
+                .await
+                .is_err()
+        );
 
         let second = dispatcher
             .admit(msg_envelope("room-a", "second", now))
@@ -220,14 +232,15 @@ mod dispatcher_and_bot {
         let fourth = dispatcher
             .admit(msg_envelope("room-a", "fourth", now))
             .await;
-        assert_eq!(second.expect("admit"), AdmissionOutcome::Accepted);
-        assert_eq!(third.expect("admit"), AdmissionOutcome::Accepted);
+        let second = deferred(second.expect("admit"));
+        let third = deferred(third.expect("admit"));
         assert!(matches!(
             fourth.expect("admit"),
             AdmissionOutcome::Rejected { .. }
         ));
 
         release.notify_one();
+        assert!(first.wait().await && second.wait().await && third.wait().await);
         assert!(dispatcher.wait_idle(Duration::from_secs(2)).await);
         assert_eq!(dispatcher.active_room_count().await, 0);
         assert_eq!(
@@ -301,7 +314,7 @@ mod dispatcher_and_bot {
 
         let now = SystemTime::now();
         let first = dispatcher.admit(msg_envelope("r1", "/take", now)).await;
-        assert_eq!(first.expect("admit"), AdmissionOutcome::Accepted);
+        let first = deferred(first.expect("admit"));
         entered.notified().await;
 
         let second = dispatcher.admit(msg_envelope("r2", "/take", now)).await;
@@ -311,6 +324,7 @@ mod dispatcher_and_bot {
         ));
 
         release.notify_one();
+        assert!(first.wait().await);
         assert!(dispatcher.wait_idle(Duration::from_secs(2)).await);
         assert_eq!(mock.recorded_callbacks().len(), 1);
         assert!(
@@ -343,8 +357,19 @@ mod dispatcher_and_bot {
                 .with_max_active_rooms(2);
 
         let now = SystemTime::now();
-        let _ = dispatcher.admit(msg_envelope("r1", "panic", now)).await;
-        let _ = dispatcher.admit(msg_envelope("r1", "after", now)).await;
+        let panicked = deferred(
+            dispatcher
+                .admit(msg_envelope("r1", "panic", now))
+                .await
+                .expect("admit"),
+        );
+        let after = deferred(
+            dispatcher
+                .admit(msg_envelope("r1", "after", now))
+                .await
+                .expect("admit"),
+        );
+        assert!(panicked.wait().await && after.wait().await);
         assert!(dispatcher.wait_idle(Duration::from_secs(2)).await);
         assert_eq!(dispatcher.active_room_count().await, 0);
         assert_eq!(*seen.lock().expect("lock"), vec!["after"]);
@@ -443,8 +468,164 @@ mod dispatcher_and_bot {
         let mut event = msg_envelope("room", "hello", SystemTime::now());
         event.source = IngressSource::Webhook;
         let ack = tokio::time::timeout(Duration::from_millis(800), dispatcher.admit(event)).await;
-        assert!(matches!(ack, Ok(Ok(AdmissionOutcome::Accepted))));
+        assert!(matches!(ack, Ok(Ok(AdmissionOutcome::Deferred(_)))));
         release.notify_one();
         assert!(dispatcher.wait_idle(Duration::from_secs(1)).await);
+    }
+
+    #[cfg(feature = "webhook")]
+    #[tokio::test]
+    async fn webhook_bridge_exposes_its_dispatcher_for_bounded_shutdown() {
+        let router = Router::new().on_message(|_ctx: Context| async {});
+        let bridge = Bot::builder(BotToken::new("bridge-token").expect("token"))
+            .router(router)
+            .build_webhook_bridge(
+                kakaotalk_bot::webhook::HeaderAuth::Disabled,
+                Sender::from_mock(MockSender::new()),
+            )
+            .expect("bridge");
+        assert!(bridge.sink().shutdown(Duration::from_millis(50)).await);
+    }
+
+    #[tokio::test]
+    async fn shutdown_abandons_unfinished_deferred_work() {
+        let router = Router::new().on_message(|_ctx: Context| std::future::pending::<()>());
+        let dispatcher =
+            Dispatcher::new(router, Arc::new(()), Sender::from_mock(MockSender::new()));
+        let queued = dispatcher
+            .admit(msg_envelope("room", "hello", SystemTime::now()))
+            .await;
+        let completion = deferred(queued.expect("admit"));
+        assert!(!dispatcher.shutdown(Duration::from_millis(20)).await);
+        assert!(!completion.wait().await);
+    }
+
+    #[tokio::test]
+    async fn sequential_gateway_isolates_handler_panic() {
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_ref = Arc::clone(&seen);
+        let router = Router::<()>::new()
+            .on_message(move |ctx: Context| panic_or_record(ctx, Arc::clone(&seen_ref)));
+        let dispatcher =
+            Dispatcher::new(router, Arc::new(()), Sender::from_mock(MockSender::new()))
+                .with_policy(DispatchPolicy::Sequential);
+        let now = SystemTime::now();
+        let panicked = dispatcher.admit(msg_envelope("r1", "panic", now)).await;
+        assert_eq!(panicked.expect("admit"), AdmissionOutcome::Accepted);
+        let after = dispatcher.admit(msg_envelope("r1", "after", now)).await;
+        assert_eq!(after.expect("admit"), AdmissionOutcome::Accepted);
+        assert_eq!(*seen.lock().expect("lock"), vec!["after"]);
+    }
+
+    #[derive(Debug, Default)]
+    struct CountingMiddleware {
+        before_count: AtomicUsize,
+        after_count: AtomicUsize,
+    }
+
+    impl Middleware<()> for CountingMiddleware {
+        fn before<'a>(&'a self, _ctx: &'a mut Context<()>) -> BoxFuture<'a, MiddlewareOutcome> {
+            self.before_count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(MiddlewareOutcome::Continue))
+        }
+
+        fn after<'a>(
+            &'a self,
+            _meta: &'a EventMeta,
+            _outcome: &'a DispatchOutcome,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                self.after_count.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn after_hooks_run_only_for_middlewares_whose_before_ran() {
+        let gate = Arc::new(GateMiddleware {
+            block: true,
+            after_count: AtomicUsize::new(0),
+        });
+        let counter = Arc::new(CountingMiddleware::default());
+        let router = Router::<()>::new()
+            .middleware(Arc::clone(&gate) as Arc<dyn Middleware<()>>)
+            .middleware(Arc::clone(&counter) as Arc<dyn Middleware<()>>);
+        let dispatcher =
+            Dispatcher::new(router, Arc::new(()), Sender::from_mock(MockSender::new()));
+        let outcome = dispatcher
+            .dispatch_now(msg_envelope("r1", "hello", SystemTime::now()))
+            .await;
+        assert!(matches!(outcome, DispatchOutcome::ShortCircuited { .. }));
+        assert_eq!(gate.after_count.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.before_count.load(Ordering::SeqCst), 0);
+        assert_eq!(counter.after_count.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_hooks_still_run_when_the_handler_exhausts_its_budget() {
+        let counter = Arc::new(CountingMiddleware::default());
+        let router = Router::<()>::new()
+            .middleware(Arc::clone(&counter) as Arc<dyn Middleware<()>>)
+            .on_message(|_ctx: Context| std::future::pending::<()>());
+        let dispatcher =
+            Dispatcher::new(router, Arc::new(()), Sender::from_mock(MockSender::new()))
+                .with_handler_timeout(Duration::from_millis(100));
+        let outcome = dispatcher
+            .dispatch_now(msg_envelope("r1", "hello", SystemTime::now()))
+            .await;
+        assert!(matches!(outcome, DispatchOutcome::TimedOut { .. }));
+        assert_eq!(counter.before_count.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.after_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[derive(Debug)]
+    struct StuckAfterMiddleware;
+
+    impl Middleware<()> for StuckAfterMiddleware {
+        fn after<'a>(
+            &'a self,
+            _meta: &'a EventMeta,
+            _outcome: &'a DispatchOutcome,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_hooks_get_a_short_fixed_budget() {
+        let router = Router::<()>::new()
+            .middleware(Arc::new(StuckAfterMiddleware) as Arc<dyn Middleware<()>>)
+            .on_message(|_ctx: Context| async {});
+        let dispatcher =
+            Dispatcher::new(router, Arc::new(()), Sender::from_mock(MockSender::new()))
+                .with_handler_timeout(Duration::from_secs(60));
+        let started = tokio::time::Instant::now();
+        let _ = dispatcher
+            .dispatch_now(msg_envelope("r1", "hello", SystemTime::now()))
+            .await;
+        assert!(started.elapsed() <= Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn error_reply_is_sent_before_a_ttl_limited_budget_expires_the_token() {
+        let mock = MockSender::new();
+        let router = Router::<()>::new().on_message(|_ctx: Context| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let dispatcher =
+            Dispatcher::new(router, Arc::new(()), Sender::from_mock(Arc::clone(&mock)))
+                .with_error_reply_policy(ErrorReplyPolicy::Text("too slow".to_owned()));
+        let age = kakaotalk_bot::model::CALLBACK_TOKEN_TTL
+            .checked_sub(Duration::from_millis(1_500))
+            .expect("ttl exceeds fixture margin");
+        let received_at = SystemTime::now()
+            .checked_sub(age)
+            .expect("clock after epoch");
+        let outcome = dispatcher
+            .dispatch_now(msg_envelope("r1", "hello", received_at))
+            .await;
+        assert!(matches!(outcome, DispatchOutcome::TimedOut { .. }));
+        assert_eq!(mock.recorded_callbacks().len(), 1);
     }
 }

@@ -58,6 +58,8 @@ pub enum ValidationError {
     InvalidSummaryDescription,
     #[error("mentions are only supported when outputs contain at least one simpleText")]
     MentionsRequireSimpleText,
+    #[error("extra field `{key}` is reserved for its typed setter")]
+    ReservedExtraField { key: &'static str },
     #[error("{feature} is not supported in this chatroom type")]
     UnsupportedInChatroom { feature: &'static str },
 }
@@ -77,6 +79,13 @@ impl SkillResponse {
         }
         for component in self.template.outputs.as_slice() {
             component.validate()?;
+        }
+        if self
+            .extra
+            .as_ref()
+            .is_some_and(|extra| extra.fields.contains_key("mentions"))
+        {
+            return Err(ValidationError::ReservedExtraField { key: "mentions" });
         }
         let has_mentions = self
             .extra

@@ -55,7 +55,7 @@ elan_sha256() {
 
 fetch_verified() {
   local url="$1" dest="$2" sha="$3"
-  curl -fsSL -o "$dest" "$url" || { printf 'verify-tools: download failed: %s\n' "$url" >&2; return 1; }
+  curl -fsSL --proto '=https' --connect-timeout 20 --max-time 300 -o "$dest" "$url" || { printf 'verify-tools: download failed: %s\n' "$url" >&2; return 1; }
   printf '%s  %s\n' "$sha" "$dest" | sha256sum --check --status ||
     { printf 'verify-tools: sha256 mismatch: %s\n' "$url" >&2; return 1; }
 }
@@ -216,7 +216,7 @@ run_scan() {
   list="$(mktemp)"
   (cd "$REPO_ROOT" && source_files "$mode" | regular_source_files) > "$list" || { rm -f -- "$list"; return 1; }
   (cd "$REPO_ROOT" && xargs -0 -r "$bin" scan --config "$config" --report-style short -- < "$list") || status=1
-  "$python" "$SCRIPT_DIR/lexical-no-comments.py" --root "$REPO_ROOT" --heredocs-from "$list" --ast-grep "$bin" --config "$config" "${lexical_args[@]}" || status=1
+  "$python" -I "$SCRIPT_DIR/lexical-no-comments.py" --root "$REPO_ROOT" --heredocs-from "$list" --ast-grep "$bin" --config "$config" "${lexical_args[@]}" || status=1
   rm -f -- "$list"
   return "$status"
 }

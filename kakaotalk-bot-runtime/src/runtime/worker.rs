@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use kakaotalk_bot::gateway::Gateway;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 
 use crate::ingress::{
-    AdmissionOutcome, EventEnvelope, EventSink, IngressSource, LifecycleHook, LifecycleSignal,
+    AdmissionOutcome, Completion, EventEnvelope, EventSink, IngressSource, LifecycleHook,
+    LifecycleSignal,
 };
 use crate::session::{SequenceTracker, SessionRecord, SessionStore};
 
@@ -46,8 +47,9 @@ pub(super) struct QueuedEnvelope {
     pub(super) epoch: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct AckOutcome {
+    pub(super) session_id: Option<String>,
     pub(super) generation: u64,
     pub(super) epoch: u64,
     pub(super) sequence: Option<u64>,
@@ -163,63 +165,131 @@ struct AdmissionWorker<S, H> {
     admit_timeout: Duration,
 }
 
-impl<S: EventSink, H: LifecycleHook> AdmissionWorker<S, H> {
+enum Admission {
+    Settled(bool),
+    Deferred(Completion),
+}
+
+impl<S: EventSink, H: LifecycleHook + 'static> AdmissionWorker<S, H> {
     async fn run(self, mut rx: mpsc::Receiver<QueuedEnvelope>, ack_tx: mpsc::Sender<AckOutcome>) {
-        while let Some(item) = rx.recv().await {
-            let generation = item.envelope.session_generation;
-            let epoch = item.epoch;
-            let sequence = item.envelope.dispatch.sequence;
-            let committed = self.admit_one(item.envelope).await;
-            if ack_tx
-                .send(AckOutcome {
-                    generation,
-                    epoch,
-                    sequence,
-                    committed,
-                })
-                .await
-                .is_err()
+        let mut deferred = JoinSet::new();
+        while let Some(ack) = self.next_ack(&mut rx, &mut deferred).await {
+            if let Some(ack) = ack
+                && ack_tx.send(ack).await.is_err()
             {
-                break;
+                return;
+            }
+        }
+        while let Some(joined) = deferred.join_next().await {
+            if let Some(ack) = self.record_deferred(joined)
+                && ack_tx.send(ack).await.is_err()
+            {
+                return;
             }
         }
     }
 
-    async fn admit_one(&self, envelope: EventEnvelope) -> bool {
-        match tokio::time::timeout(self.admit_timeout, self.sink.admit(envelope)).await {
-            Ok(Ok(AdmissionOutcome::Accepted)) => {
-                self.stats.admitted.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-            Ok(Ok(AdmissionOutcome::AlreadyAccepted)) => {
-                self.stats.already_accepted.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-            Ok(Ok(AdmissionOutcome::Rejected { reason })) => {
-                self.stats.rejected.fetch_add(1, Ordering::Relaxed);
-                self.hook.on_signal(LifecycleSignal::SinkRejected {
-                    source: IngressSource::Gateway,
-                    reason,
-                });
-                false
-            }
-            Ok(Err(err)) => {
-                self.stats.failed.fetch_add(1, Ordering::Relaxed);
-                self.hook.on_signal(LifecycleSignal::SinkFailed {
-                    source: IngressSource::Gateway,
-                    detail: err.to_string(),
-                });
-                false
-            }
-            Err(_) => {
-                self.stats.failed.fetch_add(1, Ordering::Relaxed);
-                self.hook.on_signal(LifecycleSignal::SinkFailed {
-                    source: IngressSource::Gateway,
-                    detail: "admission timed out".to_owned(),
-                });
-                false
+    async fn next_ack(
+        &self,
+        rx: &mut mpsc::Receiver<QueuedEnvelope>,
+        deferred: &mut JoinSet<AckOutcome>,
+    ) -> Option<Option<AckOutcome>> {
+        tokio::select! {
+            item = rx.recv() => match item {
+                Some(item) => Some(self.admit_item(item, deferred).await),
+                None => None,
+            },
+            Some(joined) = deferred.join_next(), if !deferred.is_empty() => {
+                Some(self.record_deferred(joined))
             }
         }
+    }
+
+    async fn admit_item(
+        &self,
+        item: QueuedEnvelope,
+        deferred: &mut JoinSet<AckOutcome>,
+    ) -> Option<AckOutcome> {
+        let mut ack = AckOutcome {
+            session_id: item.envelope.session_id.clone(),
+            generation: item.envelope.session_generation,
+            epoch: item.epoch,
+            sequence: item.envelope.dispatch.sequence,
+            committed: false,
+        };
+        match self.admit_one(item.envelope).await {
+            Admission::Settled(committed) => {
+                ack.committed = committed;
+                Some(ack)
+            }
+            Admission::Deferred(completion) => {
+                deferred.spawn(async move {
+                    ack.committed = completion.wait().await;
+                    ack
+                });
+                None
+            }
+        }
+    }
+
+    fn record_deferred(&self, joined: Result<AckOutcome, JoinError>) -> Option<AckOutcome> {
+        let ack = match joined {
+            Ok(ack) => ack,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => return None,
+        };
+        if ack.committed {
+            self.stats.admitted.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.stats.failed.fetch_add(1, Ordering::Relaxed);
+            self.hook.on_signal(LifecycleSignal::SinkFailed {
+                source: IngressSource::Gateway,
+                detail: "deferred processing abandoned".to_owned(),
+            });
+        }
+        Some(ack)
+    }
+
+    async fn admit_one(&self, envelope: EventEnvelope) -> Admission {
+        Admission::Settled(
+            match tokio::time::timeout(self.admit_timeout, self.sink.admit(envelope)).await {
+                Ok(Ok(AdmissionOutcome::Deferred(completion))) => {
+                    return Admission::Deferred(completion);
+                }
+                Ok(Ok(AdmissionOutcome::Accepted)) => {
+                    self.stats.admitted.fetch_add(1, Ordering::Relaxed);
+                    true
+                }
+                Ok(Ok(AdmissionOutcome::AlreadyAccepted)) => {
+                    self.stats.already_accepted.fetch_add(1, Ordering::Relaxed);
+                    true
+                }
+                Ok(Ok(AdmissionOutcome::Rejected { reason })) => {
+                    self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+                    self.hook.on_signal(LifecycleSignal::SinkRejected {
+                        source: IngressSource::Gateway,
+                        reason,
+                    });
+                    false
+                }
+                Ok(Err(err)) => {
+                    self.stats.failed.fetch_add(1, Ordering::Relaxed);
+                    self.hook.on_signal(LifecycleSignal::SinkFailed {
+                        source: IngressSource::Gateway,
+                        detail: err.to_string(),
+                    });
+                    false
+                }
+                Err(_) => {
+                    self.stats.failed.fetch_add(1, Ordering::Relaxed);
+                    self.hook.on_signal(LifecycleSignal::SinkFailed {
+                        source: IngressSource::Gateway,
+                        detail: "admission timed out".to_owned(),
+                    });
+                    false
+                }
+            },
+        )
     }
 }
 
@@ -241,7 +311,7 @@ impl ShutdownDrainer<'_> {
     ) -> ShutdownReport {
         let worker_clean = self.join_and_drain(worker).await;
         while let Ok(ack) = self.ack_rx.try_recv() {
-            self.apply_ack(ack);
+            self.apply_ack(&ack);
         }
         if let Some(record) = build_session_record(self.gateway, self.tracker) {
             let _ = self.session_tx.send_replace(Some(record));
@@ -260,23 +330,25 @@ impl ShutdownDrainer<'_> {
             tokio::select! {
                 clean = &mut join => break clean,
                 ack = self.ack_rx.recv() => match ack {
-                    Some(ack) => self.apply_ack(ack),
+                    Some(ack) => self.apply_ack(&ack),
                     None => break join.await,
                 },
             }
         }
     }
 
-    fn apply_ack(&mut self, ack: AckOutcome) {
+    fn apply_ack(&mut self, ack: &AckOutcome) {
         let Some(seq) = ack.sequence else { return };
         if !ack.committed {
             self.tracker
                 .mark_failed_in_epoch(ack.generation, ack.epoch, seq);
-        } else if let Some(committed) =
+        } else if let (Some(committed), Some(session_id)) = (
             self.tracker
-                .mark_admitted_in_epoch(ack.generation, ack.epoch, seq)
-        {
-            self.gateway.acknowledge_sequence(committed);
+                .mark_admitted_in_epoch(ack.generation, ack.epoch, seq),
+            ack.session_id.as_deref(),
+        ) {
+            self.gateway
+                .acknowledge_session_sequence(session_id, committed);
         }
     }
 }
@@ -315,6 +387,101 @@ mod tests {
         {
             std::future::ready(Ok(AdmissionOutcome::Accepted))
         }
+    }
+
+    #[derive(Debug, Default)]
+    struct Defer(std::sync::Mutex<Vec<crate::ingress::CompletionNotifier>>);
+
+    impl EventSink for Defer {
+        fn admit(
+            &self,
+            _: EventEnvelope,
+        ) -> impl Future<Output = Result<AdmissionOutcome, crate::ingress::SinkError>> + Send
+        {
+            let (notifier, completion) = Completion::channel();
+            self.0.lock().expect("lock").push(notifier);
+            std::future::ready(Ok(AdmissionOutcome::Deferred(completion)))
+        }
+    }
+
+    fn queued(sequence: u64) -> QueuedEnvelope {
+        let dispatch = kakaotalk_bot::Dispatch {
+            sequence: Some(sequence),
+            event: kakaotalk_bot::Event::Unrecognized {
+                kind: "fixture".to_owned(),
+                data: serde_json::Value::Null,
+            },
+        };
+        QueuedEnvelope {
+            envelope: EventEnvelope::new(
+                dispatch,
+                IngressSource::Gateway,
+                std::time::SystemTime::UNIX_EPOCH,
+            ),
+            epoch: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn deferred_admission_acks_only_after_processing_settles() {
+        let sink = Arc::new(Defer::default());
+        let (_session, _saver, tx, mut rx, _stats, _worker) = spawn_runtime_tasks(
+            Arc::clone(&sink),
+            Arc::new(NoopSessionStore),
+            Arc::new(NoopLifecycleHook),
+            (4, Duration::from_secs(1)),
+        );
+        for sequence in 1..=2 {
+            assert!(tx.send(queued(sequence)).await.is_ok());
+        }
+        while sink.0.lock().expect("lock").len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert!(rx.try_recv().is_err());
+        let mut notifiers = std::mem::take(&mut *sink.0.lock().expect("lock"));
+        let second = notifiers.pop().expect("second");
+        notifiers.pop().expect("first").complete();
+        let first_ack = rx.recv().await.expect("first ack");
+        assert_eq!((first_ack.sequence, first_ack.committed), (Some(1), true));
+        drop(second);
+        let second_ack = rx.recv().await.expect("second ack");
+        assert_eq!(
+            (second_ack.sequence, second_ack.committed),
+            (Some(2), false)
+        );
+    }
+
+    #[derive(Debug)]
+    struct PanickingHook;
+
+    impl LifecycleHook for PanickingHook {
+        fn on_signal(&self, signal: LifecycleSignal) {
+            assert!(
+                !matches!(signal, LifecycleSignal::SinkFailed { .. }),
+                "hook failure"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn hook_panic_while_settling_deferred_work_stops_the_worker() {
+        let sink = Arc::new(Defer::default());
+        let (_session, _saver, tx, _rx, _stats, mut worker) = spawn_runtime_tasks(
+            Arc::clone(&sink),
+            Arc::new(NoopSessionStore),
+            Arc::new(PanickingHook),
+            (4, Duration::from_secs(1)),
+        );
+        assert!(tx.send(queued(1)).await.is_ok());
+        while sink.0.lock().expect("lock").is_empty() {
+            tokio::task::yield_now().await;
+        }
+        sink.0.lock().expect("lock").clear();
+        let handle = worker.handle_mut().expect("worker handle");
+        let joined = tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("worker stops");
+        assert!(joined.is_err_and(|err| err.is_panic()));
     }
 
     #[tokio::test]

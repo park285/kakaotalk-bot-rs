@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::mem::DropGuard;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -7,7 +8,8 @@ use kakaotalk_bot::model::SkillResponse;
 use kakaotalk_bot_runtime::clock::{Clock, SystemClock};
 use kakaotalk_bot_runtime::egress::{DeliveryOutcome, Sender};
 use kakaotalk_bot_runtime::ingress::{
-    AdmissionOutcome, EventEnvelope, EventSink, IngressSource, SinkError,
+    AdmissionOutcome, Completion, CompletionNotifier, EventEnvelope, EventSink, IngressSource,
+    SinkError,
 };
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::task::AbortHandle;
@@ -20,6 +22,8 @@ pub const DEFAULT_HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_CONCURRENCY: usize = 32;
 pub const DEFAULT_ROOM_QUEUE_CAPACITY: usize = 16;
 pub const DEFAULT_MAX_ACTIVE_ROOMS: usize = 1024;
+const ERROR_REPLY_RESERVE: Duration = Duration::from_secs(1);
+const AFTER_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -143,8 +147,14 @@ impl Drop for ActiveTaskGuard {
 }
 
 #[derive(Debug)]
+struct QueuedEvent {
+    envelope: EventEnvelope,
+    notifier: CompletionNotifier,
+}
+
+#[derive(Debug)]
 struct RoomQueues {
-    rooms: HashMap<Arc<str>, VecDeque<EventEnvelope>>,
+    rooms: HashMap<Arc<str>, VecDeque<QueuedEvent>>,
 }
 
 impl RoomQueues {
@@ -187,10 +197,10 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
             Arc::clone(&self.clock),
         );
         let budget = self.effective_timeout(&permit_slot).await;
-        let start = tokio::time::Instant::now();
         let meta = (!self.router.middlewares().is_empty()).then(|| ctx.meta().clone());
-        let outcome = match tokio::time::timeout(budget, self.run_pipeline(ctx, &permit_slot)).await
-        {
+        let entered = AtomicUsize::new(0);
+        let pipeline = self.run_pipeline(ctx, &permit_slot, &entered);
+        let outcome = match tokio::time::timeout(budget, pipeline).await {
             Ok(outcome) => outcome,
             Err(_) => DispatchOutcome::TimedOut {
                 error_reply: tokio::time::timeout(
@@ -203,21 +213,39 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
             },
         };
         if let Some(meta) = meta {
-            let remaining = budget.saturating_sub(start.elapsed());
-            let _ = tokio::time::timeout(remaining, self.run_after(&meta, &outcome)).await;
+            let after = self.run_after(&meta, &outcome, entered.into_inner());
+            let _ = tokio::time::timeout(self.after_hook_timeout(), after).await;
         }
         outcome
     }
 
-    async fn run_after(&self, meta: &EventMeta, outcome: &DispatchOutcome) {
-        for middleware in self.router.middlewares().iter().rev() {
+    fn after_hook_timeout(&self) -> Duration {
+        self.handler_timeout.min(AFTER_HOOK_TIMEOUT)
+    }
+
+    #[cfg(feature = "gateway")]
+    fn execution_budget(&self) -> Duration {
+        self.handler_timeout
+            .saturating_add(self.handler_timeout)
+            .saturating_add(self.after_hook_timeout())
+    }
+
+    async fn run_after(&self, meta: &EventMeta, outcome: &DispatchOutcome, entered: usize) {
+        for middleware in self.router.middlewares().iter().take(entered).rev() {
             middleware.after(meta, outcome).await;
         }
     }
 
-    async fn run_pipeline(&self, mut ctx: Context<S>, permit_slot: &PermitSlot) -> DispatchOutcome {
+    async fn run_pipeline(
+        &self,
+        mut ctx: Context<S>,
+        permit_slot: &PermitSlot,
+        entered: &AtomicUsize,
+    ) -> DispatchOutcome {
         for mw in self.router.middlewares() {
-            if let MiddlewareOutcome::ShortCircuit(resp) = mw.before(&mut ctx).await {
+            let before = mw.before(&mut ctx).await;
+            entered.fetch_add(1, Ordering::Relaxed);
+            if let MiddlewareOutcome::ShortCircuit(resp) = before {
                 let delivery = send_if_available(permit_slot, resp).await;
                 return DispatchOutcome::ShortCircuited { delivery };
             }
@@ -232,10 +260,14 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
     }
 
     async fn effective_timeout(&self, permit_slot: &PermitSlot) -> Duration {
-        match permit_slot.remaining_ttl(self.clock.now()).await {
-            Some(remaining) => self.handler_timeout.min(remaining),
-            None => self.handler_timeout,
-        }
+        let Some(remaining) = permit_slot.remaining_ttl(self.clock.now()).await else {
+            return self.handler_timeout;
+        };
+        let reserve = match self.error_reply_policy {
+            ErrorReplyPolicy::Text(_) => ERROR_REPLY_RESERVE,
+            ErrorReplyPolicy::Silent => Duration::ZERO,
+        };
+        self.handler_timeout.min(remaining.saturating_sub(reserve))
     }
 
     async fn invoke(
@@ -347,6 +379,11 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
         self.rooms.lock().await.rooms.len()
     }
 
+    #[cfg(feature = "gateway")]
+    pub(crate) fn execution_budget(&self) -> Duration {
+        self.core.execution_budget()
+    }
+
     pub async fn dispatch_now(&self, envelope: EventEnvelope) -> DispatchOutcome {
         self.core.execute(envelope).await
     }
@@ -387,8 +424,9 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
                     reason: format!("room queue full for {room_key_ref}"),
                 };
             }
-            queue.push_back(envelope);
-            return AdmissionOutcome::Accepted;
+            let (notifier, completion) = Completion::channel();
+            queue.push_back(QueuedEvent { envelope, notifier });
+            return AdmissionOutcome::Deferred(completion);
         }
         if guard.rooms.len() >= self.max_active_rooms {
             return AdmissionOutcome::Rejected {
@@ -396,13 +434,14 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
             };
         }
         let room_key: Arc<str> = Arc::from(room_key_ref);
+        let (notifier, completion) = Completion::channel();
         let mut queue = VecDeque::with_capacity(room_queue_capacity.min(8));
-        queue.push_back(envelope);
+        queue.push_back(QueuedEvent { envelope, notifier });
         guard.rooms.insert(Arc::clone(&room_key), queue);
         drop(guard);
 
         self.spawn_room_worker(room_key);
-        AdmissionOutcome::Accepted
+        AdmissionOutcome::Deferred(completion)
     }
 
     fn spawn_room_worker(&self, room_key: Arc<str>) {
@@ -428,13 +467,16 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
         };
         let active_guard = self.tracker.enter();
         let core = Arc::clone(&self.core);
+        let (notifier, completion) = Completion::channel();
         let handle = tokio::spawn(async move {
             let _permit = permit;
             let _active = active_guard;
-            let _ = core.execute(envelope).await;
+            if execute_isolated(&core, envelope).await {
+                notifier.complete();
+            }
         });
         self.tracker.register_handle(handle.abort_handle());
-        AdmissionOutcome::Accepted
+        AdmissionOutcome::Deferred(completion)
     }
 }
 
@@ -450,7 +492,7 @@ impl<S: Send + Sync + 'static> EventSink for Dispatcher<S> {
                         detail: "dispatcher closed".to_owned(),
                     });
                 };
-                let _ = self.core.execute(envelope).await;
+                execute_isolated(&self.core, envelope).await;
                 Ok(AdmissionOutcome::Accepted)
             }
             DispatchPolicy::PerRoom {
@@ -482,34 +524,35 @@ async fn await_idle_loop(tracker: &TaskTracker) {
     }
 }
 
-struct ChildAbortGuard {
-    handle: Option<tokio::task::JoinHandle<DispatchOutcome>>,
-}
-
-impl Drop for ChildAbortGuard {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.abort();
-        }
-    }
+async fn execute_isolated<S: Send + Sync + 'static>(
+    core: &Arc<DispatchCore<S>>,
+    envelope: EventEnvelope,
+) -> bool {
+    let core = Arc::clone(core);
+    let mut child = DropGuard::new(
+        tokio::spawn(async move { core.execute(envelope).await }),
+        |handle| handle.abort(),
+    );
+    let finished = match (&mut *child).await {
+        Ok(_) => true,
+        Err(err) => err.is_panic(),
+    };
+    DropGuard::dismiss(child);
+    finished
 }
 
 async fn run_room_loop<S: Send + Sync + 'static>(worker: RoomWorker<S>) {
-    while let Some(envelope) = pop_room_event(&worker.rooms, &worker.room_key).await {
-        if let Ok(_permit) = worker.semaphore.acquire().await {
-            let core = Arc::clone(&worker.core);
-            let mut child = ChildAbortGuard {
-                handle: Some(tokio::spawn(async move { core.execute(envelope).await })),
-            };
-            if let Some(handle) = child.handle.as_mut() {
-                let _ = handle.await;
-            }
-            child.handle = None;
+    while let Some(queued) = pop_room_event(&worker.rooms, &worker.room_key).await {
+        let Ok(_permit) = worker.semaphore.acquire().await else {
+            continue;
+        };
+        if execute_isolated(&worker.core, queued.envelope).await {
+            queued.notifier.complete();
         }
     }
 }
 
-async fn pop_room_event(rooms: &Mutex<RoomQueues>, room_key: &str) -> Option<EventEnvelope> {
+async fn pop_room_event(rooms: &Mutex<RoomQueues>, room_key: &str) -> Option<QueuedEvent> {
     let mut guard = rooms.lock().await;
     let next = guard.rooms.get_mut(room_key).and_then(VecDeque::pop_front);
     if next.is_none() {

@@ -88,6 +88,70 @@ mod gateway_driver {
             .await;
     }
 
+    async fn flood_dispatches(mut sink: futures_util::stream::SplitSink<ServerWs, Message>) {
+        for seq in 1..=2_000 {
+            let frame = Message::Text(dispatch_frame(seq, "flood").into());
+            if sink.send(frame).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn consume_slowly(gw: &mut Gateway) {
+        while let Some(Ok(_)) = gw.next().await {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    async fn serve_flood_and_watch_heartbeat(
+        _: usize,
+        mut ws: ServerWs,
+        heartbeat_seen: Arc<tokio::sync::Notify>,
+    ) {
+        send_text(
+            &mut ws,
+            json!({"op": 10, "d": {"heartbeat_interval": 50}}).to_string(),
+        )
+        .await;
+        let _identify = recv_json(&mut ws).await;
+        send_text(
+            &mut ws,
+            json!({"op": 3, "d": {"session_id": "flood", "bot": {"id": "b1"}}}).to_string(),
+        )
+        .await;
+        let (sink, mut stream) = ws.split();
+        let flood = tokio::spawn(flood_dispatches(sink));
+        while let Some(Ok(Message::Text(text))) = stream.next().await {
+            let frame: Value = serde_json::from_str(text.as_str()).expect("json");
+            if frame["op"] == 1 {
+                heartbeat_seen.notify_one();
+                break;
+            }
+        }
+        flood.abort();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+
+    #[tokio::test]
+    async fn heartbeat_is_sent_while_frames_stay_buffered() {
+        let heartbeat_seen = Arc::new(tokio::sync::Notify::new());
+        let seen = Arc::clone(&heartbeat_seen);
+        let (addr, server) = spawn_ws_server(move |idx, ws| {
+            serve_flood_and_watch_heartbeat(idx, ws, Arc::clone(&seen))
+        })
+        .await;
+        let token = BotToken::new("flood-token").expect("token");
+        let mut gw = Gateway::connect(token, GatewayConfig::new().with_url(format!("ws://{addr}")))
+            .await
+            .expect("connect");
+        tokio::select! {
+            () = heartbeat_seen.notified() => {}
+            () = consume_slowly(&mut gw) => panic!("gateway stream ended before a heartbeat"),
+            () = tokio::time::sleep(Duration::from_secs(1)) => panic!("heartbeat starved by buffered frames"),
+        }
+        server.abort();
+    }
+
     async fn serve_resume_first_conn(mut ws: ServerWs, auth: &Value) {
         assert_eq!(auth["op"], 2);
         send_text(

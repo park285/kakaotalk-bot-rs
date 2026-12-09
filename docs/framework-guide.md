@@ -6,7 +6,7 @@
 
 ```toml
 [dependencies]
-kakaotalk-bot-framework = { git = "https://github.com/park285/kakaotalk-bot-rs", features = ["macros"] }
+kakaotalk-bot-framework = { version = "0.1.3", features = ["macros"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

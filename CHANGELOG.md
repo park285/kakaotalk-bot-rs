@@ -2,7 +2,16 @@
 
 ## 미출시
 
+## v0.1.3 - 2026-12-10
+
 - [MedeiaBeliar/kakaotalk-bot-rs](https://github.com/MedeiaBeliar/kakaotalk-bot-rs) `5d7afc0`의 감사 수정 반영(Apache-2.0, [NOTICE](NOTICE)): 웹훅 1초 통합 마감과 순차 웹훅 유한 FIFO, 게이트웨이 시퀀스 갭·재개 확인·`READY` 이전 `DISPATCH` 차단, 첫 체크포인트 초기화, REST·이벤트·종료 사유의 `Debug`/`Display` 마스킹, WebSocket 업그레이드·핸드셰이크·쓰기 시간 제한과 1 MiB 프레임 상한, SHA-256 고정 폭 상수 시간 비교, `SendReceipt` 총계 검증, `SkillResponse::validate`, 유한 ACK 채널, `MemoryDialogueStore::bounded`, 빈 `callbackToken` 정규화.
+- 처리 완료 기준 체크포인트: `AdmissionOutcome::Deferred`와 `Completion`/`CompletionNotifier` 추가, `Dispatcher`의 `PerRoom`·`Concurrent` 정책은 핸들러가 끝난 뒤에만 게이트웨이 시퀀스를 커밋하고, 종료로 중단된 이벤트는 커밋하지 않아 재개 때 다시 받음. 동작 변경: 이 두 정책에서 `Dispatcher::admit`은 `Accepted` 대신 `Deferred`를 돌려주므로, 결과를 `Accepted`와 비교하던 코드는 `Deferred`도 성공으로 처리해야 함.
+- `Sequential` 게이트웨이 경로의 핸들러 panic 격리, 미들웨어 `after`는 `before`가 실행된 미들웨어에만 역순으로 최대 5초 안에서 실행, 콜백 TTL이 제한 시간을 정할 때 오류 응답용 1초 확보, `Sequential` 정책의 admit 제한 시간을 핸들러·오류 응답·`after` 예산의 합으로 계산, 종료 시 런타임 drain이 끝난 뒤 남은 핸들러는 기다리지 않고 중단.
+- `OverflowPolicy::Backpressure`가 대기 중 도착한 이벤트를 버리지 않고 `queue_capacity`개까지 보관.
+- 게이트웨이: 하트비트·핸드셰이크 타이머를 수신 프레임보다 먼저 확인하되 판정 직전 이미 도착한 프레임을 먼저 처리, 해석할 수 없는 `DISPATCH`도 시퀀스를 소비하고 `Event::Unrecognized`로 전달, 세션을 확인하는 `Gateway::acknowledge_session_sequence` 추가와 런타임 적용, `acknowledge_sequence`는 아직 받지 않은 시퀀스를 무시, 핸드셰이크 종료 코드 분류를 상태 기계와 통합.
+- 빈 따옴표 명령 인자 보존, 공백이 든 명령 이름 등록 거부(`RouterError::InvalidCommandName`), `extra.mentions` 예약 키 우회 거부(`ValidationError::ReservedExtraField`), `WebhookBridge::sink`로 웹훅 `Dispatcher` 종료 drain 지원.
+- crates.io 설치 안내로 문서 갱신, `cargo deny`에서 `ring` 금지(암호 구현을 rustls aws-lc-rs로 통일), CI·pre-push 문서 전용 변경 판정을 `scripts/ci/docs-only-change.sh`로 통합(이름 변경 감지 해제, 잘못된 기준 커밋이면 전체 검사), clippy 게이트 실패 진단 출력, 도구 다운로드 시간 제한과 HTTPS 강제, 저장소에 없는 언어의 ast-grep 규칙 제거.
+
 ## v0.1.2 - 2026-12-09
 
 - 배포 철회(yanked)된 `serde`, `serde_core`, `serde_derive` `1.0.229` → `1.0.230` 갱신, `kakaotalk-bot-macros` 테스트 전용 의존성을 경로 의존성으로 바꿔 crates.io 배포 시 순환 의존 해소.
@@ -16,9 +25,3 @@
 - `kakaotalk-bot`: `CallbackToken::remaining_ttl_at`, `RejectedError::new`, 게이트웨이 `ResumePolicy::{ReceivedSequence, ExplicitCheckpoint}` 및 `Gateway::acknowledge_sequence` 추가, `Phase::Resuming` 중 `OP_READY` 세션 처리 정리 및 `SessionState`/`Signal::UnrecognizedFrame` `Debug` 민감 정보 마스킹 적용.
 - `kakaotalk-bot-runtime` 신규 크레이트 추가: 임베디드 소비자용 `BotRuntime`(비차단 백프레셔·`watch` 세션 저장·`AbortOnDrop` 취소 안전·워커 패닉 감지), `WebhookBridge`, `EventSink`/`EventEnvelope`/`EventIdentity`, `SessionStore`/`MemorySessionStore`/`SequenceTracker`(실패 갭 메모리 상한 및 `RESUME` epoch 복구), `CallbackPermit`/`DeliveryOutcome`/`Sender`/`MockSender`, `Clock`/`FixedClock`, `LifecycleHook` 및 `embedded_runtime` 예제 구현.
 - `kakaotalk-bot-framework` 신규 크레이트 추가: 단독 실행형 `Bot`(`with_state`/`run_with_sender_until`/`build_webhook_bridge`), `Router`(중복·파서 충돌 검출 및 `merge`), `Context`/`EventMeta`, 일회성 `Responder`, `MessageBuilder`/`IntoResponse`, `CommandParser`/`sync_commands`, `Middleware`, `Dispatcher`(`Sequential`·`PerRoom`·`Concurrent`·핸들러 패닉 복구·활성 방 수 상한·콜백 TTL 제한 시간·`ErrorReplyPolicy`), `DialogueStore`/`MemoryDialogueStore` 및 `standalone_bot` 예제 구현.
-
-## v0.1.0 - 2026-12-08
-
-- 카카오톡 봇 API(REST, 웹훅, 게이트웨이)용 범용 Rust SDK(`kakaotalk-bot` / `kakaotalk_bot`) 초기 릴리스.
-- 순수 계층(`model`, `wire`, `event`): 말풍선 8종, 개수 제한 타입(`Outputs`·`QuickReplies`·`Mentions`·`CommandList`), `zeroize` 기반 `BotToken`과 move 전용 `CallbackToken`, 6개 REST 요청 빌더 및 응답·에러 분류(`RejectionKind`), 이벤트 파서(`Dispatch`·`Event`) 구현.
-- 선택 기능 계층(`client`, `webhook`, `gateway`, `rustls`): 단일 전송 보장 `Client`(`Policy::none()`·`retry::never()`·10초 제한 시간·1 MiB 본문 상한), 프레임워크 비종속 `WebhookHandler`(상수 시간 커스텀 헤더 인증·제한 시간 인계), 순수 상태 기계(`StateMachine`)와 취소 안전한 `Gateway::next()` 드라이버(`aws-lc-rs` + `rustls-platform-verifier`), 공식 문서 계약 벡터(`testdata/`) 및 에코봇 예제 2종 추가.

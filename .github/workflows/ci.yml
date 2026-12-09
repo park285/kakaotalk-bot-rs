@@ -48,23 +48,12 @@ jobs:
             echo "code=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          base_ref="${PR_BASE}"
-          if [[ -z "${base_ref}" ]]; then
-            base_ref="${PUSH_BEFORE}"
-          fi
-          if [[ -z "${base_ref}" || "${base_ref}" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
+          base_ref="${PR_BASE:-${PUSH_BEFORE}}"
+          if bash scripts/ci/docs-only-change.sh "${base_ref}" "${HEAD_SHA}"; then
+            echo "code=false" >> "${GITHUB_OUTPUT}"
+          else
             echo "code=true" >> "${GITHUB_OUTPUT}"
-            exit 0
           fi
-          mapfile -t changed < <(git diff --name-only "${base_ref}...${HEAD_SHA}")
-          for path in "${changed[@]}"; do
-            if [[ "${path}" == *.md || "${path}" == docs/* || "${path}" == .gitignore || "${path}" == LICENSE ]]; then
-              continue
-            fi
-            echo "code=true" >> "${GITHUB_OUTPUT}"
-            exit 0
-          done
-          echo "code=false" >> "${GITHUB_OUTPUT}"
 
       - name: Install pinned Rust toolchain
         if: ${{ steps.detect.outputs.code == 'true' }}

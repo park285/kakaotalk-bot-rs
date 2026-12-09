@@ -23,6 +23,9 @@ use crate::middleware::Middleware;
 use crate::response::IntoHandlerResult;
 use crate::router::{Router, RouterError};
 
+#[cfg(feature = "gateway")]
+const SEQUENTIAL_ADMIT_SLACK: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum BotError {
@@ -323,12 +326,18 @@ where
 
     pub fn build_dispatcher(self, sender: Sender) -> Result<Dispatcher<S>, BotError> {
         self.validate()?;
-        Ok(Dispatcher::new(self.router, self.state, sender)
-            .with_policy(self.dispatch_policy)
-            .with_max_active_rooms(self.max_active_rooms)
-            .with_clock(self.clock)
-            .with_handler_timeout(self.handler_timeout)
-            .with_error_reply_policy(self.error_reply_policy))
+        let config = self.dispatcher_config();
+        Ok(config.build(self.router, self.state, sender))
+    }
+
+    fn dispatcher_config(&self) -> DispatcherConfig {
+        DispatcherConfig {
+            policy: self.dispatch_policy,
+            max_active_rooms: self.max_active_rooms,
+            clock: Arc::clone(&self.clock),
+            handler_timeout: self.handler_timeout,
+            error_reply_policy: self.error_reply_policy.clone(),
+        }
     }
 
     fn validate(&self) -> Result<(), BotError> {
@@ -350,6 +359,30 @@ where
     }
 }
 
+struct DispatcherConfig {
+    policy: DispatchPolicy,
+    max_active_rooms: usize,
+    clock: Arc<dyn Clock>,
+    handler_timeout: Duration,
+    error_reply_policy: ErrorReplyPolicy,
+}
+
+impl DispatcherConfig {
+    fn build<S: Send + Sync + 'static>(
+        self,
+        router: Router<S>,
+        state: Arc<S>,
+        sender: Sender,
+    ) -> Dispatcher<S> {
+        Dispatcher::new(router, state, sender)
+            .with_policy(self.policy)
+            .with_max_active_rooms(self.max_active_rooms)
+            .with_clock(self.clock)
+            .with_handler_timeout(self.handler_timeout)
+            .with_error_reply_policy(self.error_reply_policy)
+    }
+}
+
 #[cfg(feature = "webhook")]
 pub type BotWebhookBridge<S, H> =
     kakaotalk_bot_runtime::webhook_bridge::WebhookBridge<Dispatcher<S>, H>;
@@ -366,14 +399,8 @@ where
         sender: Sender,
     ) -> Result<BotWebhookBridge<S, H>, BotError> {
         self.validate()?;
-        let dispatcher = Arc::new(
-            Dispatcher::new(self.router, self.state, sender)
-                .with_policy(self.dispatch_policy)
-                .with_max_active_rooms(self.max_active_rooms)
-                .with_clock(Arc::clone(&self.clock))
-                .with_handler_timeout(self.handler_timeout)
-                .with_error_reply_policy(self.error_reply_policy),
-        );
+        let config = self.dispatcher_config();
+        let dispatcher = Arc::new(config.build(self.router, self.state, sender));
         let mut bridge =
             kakaotalk_bot_runtime::webhook_bridge::WebhookBridge::new(auth, dispatcher)
                 .with_lifecycle_hook(self.hook)
@@ -450,20 +477,14 @@ where
     {
         self.validate()?;
         let drain_timeout = self.shutdown_drain_timeout;
+        let config = self.dispatcher_config();
+        let dispatcher = Arc::new(config.build(self.router, self.state, sender));
         let admit_timeout = match self.dispatch_policy {
-            DispatchPolicy::Sequential => {
-                self.handler_timeout.saturating_add(Duration::from_secs(15))
-            }
+            DispatchPolicy::Sequential => dispatcher
+                .execution_budget()
+                .saturating_add(SEQUENTIAL_ADMIT_SLACK),
             _ => kakaotalk_bot_runtime::runtime::DEFAULT_ADMIT_TIMEOUT,
         };
-        let dispatcher = Arc::new(
-            Dispatcher::new(self.router, self.state, sender)
-                .with_policy(self.dispatch_policy)
-                .with_max_active_rooms(self.max_active_rooms)
-                .with_clock(Arc::clone(&self.clock))
-                .with_handler_timeout(self.handler_timeout)
-                .with_error_reply_policy(self.error_reply_policy),
-        );
         let mut builder = kakaotalk_bot_runtime::runtime::BotRuntime::builder(
             self.token,
             Arc::clone(&dispatcher),
@@ -481,7 +502,11 @@ where
         }
         let runtime = builder.build()?;
         let runtime_result = runtime.run_until(shutdown).await;
-        let dispatcher_drained = dispatcher.shutdown(drain_timeout).await;
+        let grace = match &runtime_result {
+            Ok(report) if report.drained_cleanly => drain_timeout,
+            _ => Duration::ZERO,
+        };
+        let dispatcher_drained = dispatcher.shutdown(grace).await;
         let mut report = runtime_result?;
         report.drained_cleanly &= dispatcher_drained;
         Ok(report)

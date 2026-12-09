@@ -4,7 +4,7 @@ use std::future::poll_fn;
 use std::pin::Pin;
 use std::time::SystemTime;
 
-use futures_util::{Sink, StreamExt};
+use futures_util::{FutureExt, Sink, StreamExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, Sleep};
 #[cfg(not(feature = "rustls"))]
@@ -18,13 +18,15 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::model::BotToken;
 
 use super::guard::TokenLease;
-use super::machine::{Action, GatewayError, HANDSHAKE_TIMEOUT, ResumePolicy, Signal, StateMachine};
-use super::protocol::{
-    CLOSE_AUTH_FAILED, CLOSE_INVALID_PAYLOAD, CLOSE_REPLACED, DEFAULT_GATEWAY_URL, SessionState,
+use super::machine::{
+    Action, GatewayError, HANDSHAKE_TIMEOUT, ResumePolicy, Signal, StateMachine,
+    classify_fatal_close,
 };
+use super::protocol::{DEFAULT_GATEWAY_URL, SessionState};
 
 pub const DEFAULT_MAX_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_HANDSHAKE_SIGNALS: usize = 8;
+const READY_FRAME_DRAIN_LIMIT: usize = 256;
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type ConnectFuture = Pin<Box<dyn Future<Output = Result<WsStream, GatewayError>> + Send>>;
@@ -187,6 +189,11 @@ impl Gateway {
         self.machine.acknowledge_sequence(sequence);
     }
 
+    pub fn acknowledge_session_sequence(&mut self, session_id: &str, sequence: u64) {
+        self.machine
+            .acknowledge_session_sequence(session_id, sequence);
+    }
+
     pub async fn next(&mut self) -> Option<Result<Signal, GatewayError>> {
         loop {
             if let Some(signal) = self.pending_signals.pop_front() {
@@ -303,9 +310,10 @@ impl Gateway {
             return;
         };
         let event = tokio::select! {
-            frame = ws.next() => ConnectedEvent::Frame(frame),
+            biased;
             () = self.heartbeat_sleep.wait() => ConnectedEvent::HeartbeatTick,
             () = self.handshake_sleep.wait() => ConnectedEvent::HandshakeTimeout,
+            frame = ws.next() => ConnectedEvent::Frame(frame),
         };
         self.dispatch_connected_event(event);
     }
@@ -317,11 +325,13 @@ impl Gateway {
                 self.handle_transport_drop(None, err.to_string());
             }
             ConnectedEvent::HeartbeatTick => {
+                self.drain_ready_frames(StateMachine::is_awaiting_heartbeat_ack);
                 self.heartbeat_sleep.disarm();
                 let actions = self.machine.on_heartbeat_tick();
                 self.apply_actions(actions);
             }
             ConnectedEvent::HandshakeTimeout => {
+                self.drain_ready_frames(StateMachine::is_handshaking);
                 self.handshake_sleep.disarm();
                 let actions = self.machine.on_handshake_timeout();
                 self.apply_actions(actions);
@@ -366,6 +376,18 @@ impl Gateway {
         #[cfg(not(feature = "rustls"))]
         {
             Box::pin(open_socket(url, max_frame_bytes))
+        }
+    }
+
+    fn drain_ready_frames(&mut self, still_pending: fn(&StateMachine) -> bool) {
+        for _ in 0..READY_FRAME_DRAIN_LIMIT {
+            if !still_pending(&self.machine) {
+                return;
+            }
+            let Some(item) = self.ws.as_mut().and_then(|ws| ws.next().now_or_never()) else {
+                return;
+            };
+            self.handle_ws_item(item);
         }
     }
 
@@ -565,13 +587,8 @@ fn extract_close(
     })
 }
 
-const fn handshake_close_error(code: Option<u16>, reason: String) -> GatewayError {
-    match code {
-        Some(CLOSE_AUTH_FAILED) => GatewayError::AuthFailed { reason },
-        Some(CLOSE_INVALID_PAYLOAD) => GatewayError::InvalidPayload { reason },
-        Some(CLOSE_REPLACED) => GatewayError::SessionReplaced { reason },
-        _ => GatewayError::HandshakeClosed { code, reason },
-    }
+fn handshake_close_error(code: Option<u16>, reason: String) -> GatewayError {
+    classify_fatal_close(code, &reason).unwrap_or(GatewayError::HandshakeClosed { code, reason })
 }
 
 fn parse_gateway_url(url: &str) -> Result<http::Uri, GatewayError> {

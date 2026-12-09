@@ -13,8 +13,9 @@ pub use egress::{
     RecordedSend, Sender,
 };
 pub use ingress::{
-    AdmissionOutcome, EventEnvelope, EventIdentity, EventSink, IngressSource, LifecycleHook,
-    LifecycleSignal, NoopLifecycleHook, OverflowPolicy, RecordingLifecycleHook, SinkError,
+    AdmissionOutcome, Completion, CompletionNotifier, EventEnvelope, EventIdentity, EventSink,
+    IngressSource, LifecycleHook, LifecycleSignal, NoopLifecycleHook, OverflowPolicy,
+    RecordingLifecycleHook, SinkError,
 };
 #[cfg(feature = "gateway")]
 pub use runtime::{

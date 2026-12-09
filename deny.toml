@@ -20,6 +20,7 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 skip = []
+deny = [{ crate = "ring", reason = "crypto is unified on rustls aws-lc-rs" }]
 
 [sources]
 unknown-registry = "deny"

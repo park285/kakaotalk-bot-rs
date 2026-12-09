@@ -186,13 +186,16 @@ mod client_integration {
             .timeout(Duration::from_millis(50))
             .build()
             .expect("http");
-        let client =
-            Client::with_http_client(BotToken::new("test-token").expect("token"), fast_http)
-                .with_base_url(format!("http://{addr}"))
-                .with_max_response_bytes(64);
+        let token = BotToken::new("test-token").expect("token");
+        let bounded = Client::new(token.clone())
+            .expect("client")
+            .with_base_url(format!("http://{addr}"))
+            .with_max_response_bytes(64);
+        let impatient =
+            Client::with_http_client(token, fast_http).with_base_url(format!("http://{addr}"));
 
         let group = BotGroupKey::new("grp-1").expect("group");
-        let big_err = client
+        let big_err = bounded
             .send_message(&group, &SkillResponse::simple_text("hi"))
             .await
             .expect_err("oversized");
@@ -201,7 +204,7 @@ mod client_integration {
             ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge { limit: 64 })
         ));
 
-        let timeout_err = client.guide().await.expect_err("timeout");
+        let timeout_err = impatient.guide().await.expect_err("timeout");
         assert!(matches!(
             timeout_err,
             ApiError::OutcomeUnknown(UnknownOutcome::Transport { .. })

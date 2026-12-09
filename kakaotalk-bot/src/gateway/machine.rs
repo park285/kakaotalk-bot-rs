@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::event::{Dispatch, parse_dispatch_parts};
+use crate::event::{Dispatch, Event, parse_dispatch_parts};
 use crate::model::BotToken;
 
 use super::protocol::{
@@ -163,8 +163,17 @@ impl StateMachine {
     }
 
     pub fn acknowledge_sequence(&mut self, sequence: u64) {
+        if sequence > self.received_sequence {
+            return;
+        }
         if let Some(session) = self.session.as_mut() {
             session.last_sequence = session.last_sequence.max(sequence);
+        }
+    }
+
+    pub fn acknowledge_session_sequence(&mut self, session_id: &str, sequence: u64) {
+        if self.session_id() == Some(session_id) {
+            self.acknowledge_sequence(sequence);
         }
     }
 
@@ -178,6 +187,14 @@ impl StateMachine {
 
     pub fn bot_id(&self) -> Option<&str> {
         self.bot_id.as_deref()
+    }
+
+    pub(crate) const fn is_awaiting_heartbeat_ack(&self) -> bool {
+        self.awaiting_ack
+    }
+
+    pub(crate) const fn is_handshaking(&self) -> bool {
+        matches!(self.phase, Phase::AwaitingHello | Phase::Identifying { .. })
     }
 
     pub const fn is_active_or_resuming(&self) -> bool {
@@ -390,8 +407,12 @@ impl StateMachine {
         if sequence > self.received_sequence.saturating_add(1) {
             return vec![Action::CloseConnection];
         }
-        let Ok(dispatch) = parse_dispatch_parts(Some(sequence), kind, data, received_at) else {
-            return unrecognized(Some(OP_DISPATCH), raw);
+        let dispatch = match parse_dispatch_parts(Some(sequence), kind, data, received_at) {
+            Ok(dispatch) => dispatch,
+            Err(_) => match undecodable_dispatch(sequence, raw) {
+                Some(dispatch) => dispatch,
+                None => return unrecognized(Some(OP_DISPATCH), raw),
+            },
         };
         self.received_sequence = self.received_sequence.max(sequence);
         if self.resume_policy == ResumePolicy::ReceivedSequence {
@@ -431,7 +452,7 @@ fn heartbeat_period_from_ms(interval_ms: u64) -> Duration {
     Duration::from_millis(ninety_percent.max(1))
 }
 
-fn classify_fatal_close(code: Option<u16>, reason: &str) -> Option<GatewayError> {
+pub(super) fn classify_fatal_close(code: Option<u16>, reason: &str) -> Option<GatewayError> {
     match code {
         Some(CLOSE_AUTH_FAILED) => Some(GatewayError::AuthFailed {
             reason: reason.to_owned(),
@@ -444,6 +465,17 @@ fn classify_fatal_close(code: Option<u16>, reason: &str) -> Option<GatewayError>
         }),
         _ => None,
     }
+}
+
+fn undecodable_dispatch(sequence: u64, raw: &str) -> Option<Dispatch> {
+    let frame = serde_json::from_str::<IncomingFrame>(raw).ok()?;
+    Some(Dispatch {
+        sequence: Some(sequence),
+        event: Event::Unrecognized {
+            kind: frame.t?,
+            data: frame.d?,
+        },
+    })
 }
 
 fn unrecognized(op: Option<u64>, raw: &str) -> Vec<Action> {

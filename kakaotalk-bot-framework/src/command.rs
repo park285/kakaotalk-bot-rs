@@ -98,7 +98,7 @@ fn tokenize_args(raw: &str) -> Result<Vec<String>, CommandParseError> {
         return Ok(Vec::new());
     }
     let mut args = Vec::with_capacity(4);
-    let mut current = String::new();
+    let mut current: Option<String> = None;
     let mut in_quotes = false;
     let mut chars = raw.chars();
 
@@ -106,28 +106,23 @@ fn tokenize_args(raw: &str) -> Result<Vec<String>, CommandParseError> {
         match ch {
             '"' => {
                 in_quotes = !in_quotes;
+                current.get_or_insert_default();
             }
             '\\' if in_quotes => {
                 let Some(escaped) = chars.next() else {
                     return Err(CommandParseError::UnterminatedQuote);
                 };
-                current.push(escaped);
+                current.get_or_insert_default().push(escaped);
             }
-            c if c.is_whitespace() && !in_quotes => {
-                if !current.is_empty() {
-                    args.push(std::mem::take(&mut current));
-                }
-            }
-            other => current.push(other),
+            c if c.is_whitespace() && !in_quotes => args.extend(current.take()),
+            other => current.get_or_insert_default().push(other),
         }
     }
 
     if in_quotes {
         return Err(CommandParseError::UnterminatedQuote);
     }
-    if !current.is_empty() {
-        args.push(current);
-    }
+    args.extend(current);
     Ok(args)
 }
 

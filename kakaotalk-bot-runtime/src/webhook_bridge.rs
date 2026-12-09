@@ -52,6 +52,10 @@ impl<S: EventSink, H: LifecycleHook> WebhookBridge<S, H> {
         }
     }
 
+    pub fn sink(&self) -> &S {
+        &self.sink
+    }
+
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
@@ -93,7 +97,11 @@ impl<S: EventSink, H: LifecycleHook> WebhookBridge<S, H> {
                     EventEnvelope::new(dispatch, IngressSource::Webhook, received_at);
                 envelope.bot_instance = bot_instance;
                 match sink.admit(envelope).await {
-                    Ok(AdmissionOutcome::Accepted | AdmissionOutcome::AlreadyAccepted) => Ok(()),
+                    Ok(
+                        AdmissionOutcome::Accepted
+                        | AdmissionOutcome::AlreadyAccepted
+                        | AdmissionOutcome::Deferred(_),
+                    ) => Ok(()),
                     Ok(AdmissionOutcome::Rejected { reason }) => {
                         Err(WebhookAdmitError::Rejected { reason })
                     }

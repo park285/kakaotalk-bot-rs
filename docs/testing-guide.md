@@ -6,7 +6,7 @@
 
 ```toml
 [dev-dependencies]
-kakaotalk-bot-test = { git = "https://github.com/park285/kakaotalk-bot-rs" }
+kakaotalk-bot-test = "0.1.3"
 ```
 
 ## 1. 프레임워크 봇 테스트 (`TestBotHarness`)

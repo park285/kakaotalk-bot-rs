@@ -9,10 +9,10 @@
 ```toml
 [dependencies]
 # 게이트웨이 + REST 클라이언트
-kakaotalk-bot-runtime = { git = "https://github.com/park285/kakaotalk-bot-rs", default-features = false, features = ["client", "gateway", "rustls"] }
+kakaotalk-bot-runtime = { version = "0.1.3", default-features = false, features = ["client", "gateway", "rustls"] }
 
 # 웹훅 + REST 클라이언트 (기존 axum/hyper 서버에 마운트)
-kakaotalk-bot-runtime = { git = "https://github.com/park285/kakaotalk-bot-rs", default-features = false, features = ["client", "webhook", "rustls"] }
+kakaotalk-bot-runtime = { version = "0.1.3", default-features = false, features = ["client", "webhook", "rustls"] }
 ```
 
 > 공식 계약상 웹훅 URL이 등록된 봇은 게이트웨이를 동시에 사용할 수 없습니다. 봇별로 두 경로 중 하나만 선택합니다.

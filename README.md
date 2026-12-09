@@ -28,32 +28,32 @@
 
 ```toml
 [dependencies]
-kakaotalk-bot = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1" }
+kakaotalk-bot = "0.1.3"
 ```
 
 고수준 임베디드 런타임이나 단독 실행 프레임워크를 사용할 때는 필요한 크레이트를 선택합니다.
 
 ```toml
 [dependencies]
-kakaotalk-bot-runtime = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1" }
-kakaotalk-bot-framework = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1" }
+kakaotalk-bot-runtime = "0.1.3"
+kakaotalk-bot-framework = "0.1.3"
 ```
 
-선택 매크로(`macros` 기능)와 오프라인 테스트 하네스(`kakaotalk-bot-test`)는 `main` 브랜치(다음 릴리스 예정)에서 사용할 수 있습니다.
+선택 매크로(`macros` 기능)와 오프라인 테스트 하네스(`kakaotalk-bot-test`)도 같은 버전으로 추가합니다.
 
 ```toml
 [dependencies]
-kakaotalk-bot-framework = { git = "https://github.com/park285/kakaotalk-bot-rs", branch = "main", features = ["macros"] }
+kakaotalk-bot-framework = { version = "0.1.3", features = ["macros"] }
 
 [dev-dependencies]
-kakaotalk-bot-test = { git = "https://github.com/park285/kakaotalk-bot-rs", branch = "main" }
+kakaotalk-bot-test = "0.1.3"
 ```
 
 I/O 계층을 선택하거나 TLS 설정을 직접 소유하려면 기본 기능을 끄고 필요한 기능만 켭니다.
 
 ```toml
 [dependencies]
-kakaotalk-bot = { git = "https://github.com/park285/kakaotalk-bot-rs", tag = "v0.1.1", default-features = false, features = ["client", "rustls"] }
+kakaotalk-bot = { version = "0.1.3", default-features = false, features = ["client", "rustls"] }
 ```
 
 ## 저수준 모듈과 기능 플래그 (`kakaotalk-bot`)

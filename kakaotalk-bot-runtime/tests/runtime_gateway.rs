@@ -254,6 +254,53 @@ mod runtime_gateway_tests {
         server_task.abort();
     }
 
+    #[derive(Debug)]
+    struct SlowSink {
+        entered: Arc<Notify>,
+    }
+
+    impl EventSink for SlowSink {
+        async fn admit(&self, _envelope: EventEnvelope) -> Result<AdmissionOutcome, SinkError> {
+            self.entered.notify_one();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Ok(AdmissionOutcome::Accepted)
+        }
+    }
+
+    async fn serve_burst_scenario(mut ws: ServerWs, entered: Arc<Notify>) {
+        handshake_ready(&mut ws, 10_000, "sess-burst").await;
+        send_text(&mut ws, dispatch_frame(1, "first")).await;
+        entered.notified().await;
+        for seq in 2..=5 {
+            send_text(&mut ws, dispatch_frame(seq, "burst")).await;
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+
+    #[tokio::test]
+    async fn backpressure_buffers_a_burst_up_to_queue_capacity() {
+        let entered = Arc::new(Notify::new());
+        let srv_entered = Arc::clone(&entered);
+        let (addr, server_task) =
+            spawn_ws_server(move |ws| serve_burst_scenario(ws, Arc::clone(&srv_entered))).await;
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let sink = Arc::new(SlowSink { entered });
+        let runtime = BotRuntime::builder(BotToken::new("rt-token-burst").expect("tok"), sink)
+            .gateway_config(GatewayConfig::new().with_url(format!("ws://{addr}")))
+            .queue_capacity(2)
+            .overflow_policy(OverflowPolicy::Backpressure)
+            .admit_timeout(Duration::from_secs(2))
+            .shutdown_drain_timeout(Duration::from_secs(1))
+            .build()
+            .expect("build");
+        let handle = tokio::spawn(runtime.run_until(wait_oneshot(shutdown_rx)));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let _ = shutdown_tx.send(());
+        let report = handle.await.expect("join").expect("runtime ok");
+        assert_eq!((report.overloaded, report.admitted), (0, 5));
+        server_task.abort();
+    }
+
     #[tokio::test]
     async fn backpressure_saturation_keeps_heartbeats_alive_and_times_out() {
         let hb_seen = Arc::new(Notify::new());
