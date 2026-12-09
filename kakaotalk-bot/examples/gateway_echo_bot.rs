@@ -13,8 +13,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     while let Some(step) = gateway.next().await {
         match step {
             Ok(Signal::Dispatch(dispatch)) => handle_event(&client, dispatch.event).await,
-            Ok(Signal::Disconnected { code, reason }) => {
-                eprintln!("gateway disconnected (code={code:?}, reason={reason})");
+            Ok(Signal::Disconnected { code, .. }) => {
+                eprintln!("gateway disconnected (code={code:?})");
             }
             Ok(Signal::Resumed) => eprintln!("gateway resumed"),
             Ok(Signal::SessionReset) => eprintln!("gateway session reset"),

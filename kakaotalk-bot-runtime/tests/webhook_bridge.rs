@@ -1,4 +1,5 @@
-#[cfg(all(test, feature = "webhook"))]
+#[cfg(feature = "webhook")]
+#[cfg(test)]
 mod webhook_bridge_tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};

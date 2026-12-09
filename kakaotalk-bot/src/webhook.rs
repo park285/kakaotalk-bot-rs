@@ -14,6 +14,8 @@ use crate::event::{Dispatch, EventError, parse_dispatch};
 
 pub const MAX_AUTH_HEADERS: usize = 3;
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
+const RESPONSE_BUDGET: Duration = Duration::from_secs(1);
+pub const DEFAULT_BODY_READ_TIMEOUT: Duration = RESPONSE_BUDGET;
 pub const DEFAULT_ADMIT_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Error)]
@@ -21,7 +23,7 @@ pub const DEFAULT_ADMIT_TIMEOUT: Duration = Duration::from_millis(800);
 pub enum HeaderAuthError {
     #[error("at least one custom header is required; use HeaderAuth::Disabled to opt out")]
     EmptyHeaders,
-    #[error("at most {max} custom headers are allowed, got {actual}")]
+    #[error("at most {max} custom headers are allowed, got at least {actual}")]
     TooManyHeaders { max: usize, actual: usize },
     #[error("duplicate custom header name: {0}")]
     DuplicateHeaderName(HeaderName),
@@ -36,7 +38,7 @@ pub enum HeaderAuthError {
 #[derive(Clone)]
 struct HeaderRule {
     name: HeaderName,
-    expected: Zeroizing<Vec<u8>>,
+    expected: Zeroizing<[u8; 32]>,
 }
 
 impl fmt::Debug for HeaderRule {
@@ -59,8 +61,16 @@ impl HeaderRules {
         N: AsRef<str>,
         V: AsRef<str>,
     {
+        let pairs = pairs.into_iter();
+        let min_count = pairs.size_hint().0.max(MAX_AUTH_HEADERS + 1);
         let mut rules: Vec<HeaderRule> = Vec::new();
         for (raw_name, raw_value) in pairs {
+            if rules.len() == MAX_AUTH_HEADERS {
+                return Err(HeaderAuthError::TooManyHeaders {
+                    max: MAX_AUTH_HEADERS,
+                    actual: min_count,
+                });
+            }
             let name = HeaderName::from_bytes(raw_name.as_ref().as_bytes())?;
             if rules.iter().any(|existing| existing.name == name) {
                 return Err(HeaderAuthError::DuplicateHeaderName(name));
@@ -69,20 +79,19 @@ impl HeaderRules {
             if value_str.is_empty() {
                 return Err(HeaderAuthError::EmptyHeaderValue);
             }
-            let validated = HeaderValue::from_str(value_str)?;
+            let value = HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(Zeroizing::new(
+                value_str.to_owned(),
+            )))?;
+            if !value.as_bytes().is_ascii() {
+                HeaderValue::from_str(value_str)?;
+            }
             rules.push(HeaderRule {
                 name,
-                expected: Zeroizing::new(validated.as_bytes().to_vec()),
+                expected: crate::secret::fingerprint(value.as_bytes()),
             });
         }
         if rules.is_empty() {
             return Err(HeaderAuthError::EmptyHeaders);
-        }
-        if rules.len() > MAX_AUTH_HEADERS {
-            return Err(HeaderAuthError::TooManyHeaders {
-                max: MAX_AUTH_HEADERS,
-                actual: rules.len(),
-            });
         }
         Ok(Self(rules))
     }
@@ -113,15 +122,23 @@ impl HeaderAuth {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum BadRequestReason {
     #[error("webhook body exceeded limit of {limit} bytes")]
     BodyTooLarge { limit: usize },
-    #[error("failed to read webhook body: {detail}")]
+    #[error("reading webhook body timed out")]
+    BodyReadTimedOut,
+    #[error("failed to read webhook body")]
     BodyReadFailed { detail: String },
     #[error("invalid webhook event payload: {0}")]
     InvalidPayload(#[from] EventError),
+}
+
+impl fmt::Debug for BadRequestReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 #[derive(Debug)]
@@ -159,6 +176,7 @@ impl<E> Outcome<E> {
 pub struct Handler {
     auth: HeaderAuth,
     max_body_bytes: usize,
+    body_read_timeout: Duration,
     admit_timeout: Duration,
 }
 
@@ -167,6 +185,7 @@ impl Handler {
         Self {
             auth,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            body_read_timeout: DEFAULT_BODY_READ_TIMEOUT,
             admit_timeout: DEFAULT_ADMIT_TIMEOUT,
         }
     }
@@ -174,6 +193,12 @@ impl Handler {
     #[must_use]
     pub const fn with_max_body_bytes(mut self, limit: usize) -> Self {
         self.max_body_bytes = limit;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_body_read_timeout(mut self, timeout: Duration) -> Self {
+        self.body_read_timeout = timeout;
         self
     }
 
@@ -211,6 +236,8 @@ impl Handler {
         F: FnOnce(Dispatch) -> Fut,
         Fut: Future<Output = Result<(), E>>,
     {
+        let start = tokio::time::Instant::now();
+        let deadline = start + RESPONSE_BUDGET;
         if request.method() != Method::POST {
             return response_with(Outcome::MethodNotAllowed);
         }
@@ -220,7 +247,13 @@ impl Handler {
         if !verify_headers(request.headers(), &self.auth) {
             return response_with(Outcome::Unauthorized);
         }
-        let body = match read_limited_body(request.into_body(), self.max_body_bytes).await {
+        let body = match read_limited_body(
+            request.into_body(),
+            self.max_body_bytes,
+            start + self.body_read_timeout.min(RESPONSE_BUDGET),
+        )
+        .await
+        {
             Ok(bytes) => bytes,
             Err(reason) => return response_with(Outcome::BadRequest(reason)),
         };
@@ -230,7 +263,16 @@ impl Handler {
                 return response_with(Outcome::BadRequest(BadRequestReason::InvalidPayload(err)));
             }
         };
-        admit_dispatch(dispatch, self.admit_timeout, admit).await
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return response_with(Outcome::AdmitFailed(AdmitFailure::TimedOut));
+        }
+        admit_dispatch(
+            dispatch,
+            deadline.min(now + self.admit_timeout.min(RESPONSE_BUDGET)),
+            admit,
+        )
+        .await
     }
 }
 
@@ -266,21 +308,29 @@ fn verify_headers(headers: &HeaderMap, auth: &HeaderAuth) -> bool {
         let mut values = headers.get_all(&rule.name).iter();
         let (present, actual) = match (values.next(), values.next()) {
             (Some(value), None) => (true, value.as_bytes()),
-            _ => (false, rule.expected.as_slice()),
+            _ => (false, &[][..]),
         };
-        let eq = bool::from(actual.ct_eq(rule.expected.as_slice()));
+        let digest = crate::secret::fingerprint(actual);
+        let eq = bool::from(digest.as_slice().ct_eq(rule.expected.as_slice()));
         all_match &= present & eq;
     }
     all_match
 }
 
-async fn read_limited_body<B>(body: B, limit: usize) -> Result<bytes::Bytes, BadRequestReason>
+async fn read_limited_body<B>(
+    body: B,
+    limit: usize,
+    deadline: tokio::time::Instant,
+) -> Result<bytes::Bytes, BadRequestReason>
 where
     B: Body,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     let limited = Limited::new(body, limit);
-    match limited.collect().await {
+    let Ok(collected) = tokio::time::timeout_at(deadline, limited.collect()).await else {
+        return Err(BadRequestReason::BodyReadTimedOut);
+    };
+    match collected {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(err) => {
             if err.is::<LengthLimitError>() {
@@ -296,16 +346,29 @@ where
 
 async fn admit_dispatch<F, Fut, E>(
     dispatch: Dispatch,
-    timeout: Duration,
+    deadline: tokio::time::Instant,
     admit: F,
 ) -> (Response<()>, Outcome<E>)
 where
     F: FnOnce(Dispatch) -> Fut,
     Fut: Future<Output = Result<(), E>>,
 {
-    match tokio::time::timeout(timeout, admit(dispatch)).await {
+    match tokio::time::timeout_at(deadline, admit(dispatch)).await {
         Ok(Ok(())) => response_with(Outcome::Accepted),
         Ok(Err(err)) => response_with(Outcome::AdmitFailed(AdmitFailure::Rejected(err))),
         Err(_) => response_with(Outcome::AdmitFailed(AdmitFailure::TimedOut)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HeaderRules;
+
+    #[test]
+    fn authentication_verifiers_have_fixed_width() {
+        let rules = HeaderRules::new([("a", "x"), ("b", "a longer fixture value")]).expect("rules");
+        for rule in &rules.0 {
+            assert_eq!(rule.expected.len(), 32);
+        }
     }
 }

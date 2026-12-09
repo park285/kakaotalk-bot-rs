@@ -3,7 +3,7 @@ mod guard;
 mod machine;
 mod protocol;
 
-pub use driver::{Gateway, GatewayConfig};
+pub use driver::{DEFAULT_MAX_FRAME_BYTES, Gateway, GatewayConfig};
 pub use machine::{
     Action, GatewayError, HANDSHAKE_TIMEOUT, INITIAL_BACKOFF, MAX_BACKOFF, ResumePolicy, Signal,
     StateMachine,

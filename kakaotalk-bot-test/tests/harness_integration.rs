@@ -165,4 +165,50 @@ mod harness_integration {
         assert_eq!(report.admitted, 1);
         server_task.abort();
     }
+
+    #[test]
+    fn event_builder_diagnostics_hide_credentials() {
+        let builder = kakaotalk_bot_test::EventBuilder::new()
+            .callback_token(Some("fixture-callback".to_owned()))
+            .session("fixture-session", 1);
+        let debug = format!("{builder:?}");
+        assert!(!debug.contains("fixture-callback"));
+        assert!(!debug.contains("fixture-session"));
+    }
+
+    #[cfg(feature = "webhook")]
+    #[test]
+    fn webhook_builder_diagnostics_hide_header_and_body() {
+        let builder = kakaotalk_bot_test::WebhookRequestBuilder::post_json("fixture-body")
+            .header("x-example", "fixture-header");
+        assert!(!format!("{builder:?}").contains("fixture-"));
+        let request = builder.build();
+        assert!(request.headers()["x-example"].is_sensitive());
+    }
+
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn test_gateway_encodes_the_full_sequence_range() {
+        use futures_util::StreamExt;
+        use kakaotalk_bot_test::TestGatewayServer;
+        use serde_json::Value;
+        use tokio_tungstenite::connect_async;
+
+        let server = TestGatewayServer::bind().await;
+        let url = server.url();
+        let send = async {
+            let mut connection = server.accept().await;
+            connection
+                .send_message_dispatch(u64::MAX, "room", "end")
+                .await;
+        };
+        let receive = async {
+            let (mut socket, _) = connect_async(url).await.expect("connect");
+            let frame = socket.next().await.expect("frame").expect("message");
+            let data: Value = serde_json::from_str(frame.to_text().expect("text")).expect("json");
+            assert_eq!(data["s"].as_u64(), Some(u64::MAX));
+            assert_eq!(data["d"]["id"].as_i64(), Some(9999));
+        };
+        tokio::join!(send, receive);
+    }
 }

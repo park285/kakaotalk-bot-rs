@@ -100,6 +100,48 @@ impl Button {
             },
         )
     }
+
+    pub fn message_with_extra(
+        label: impl Into<String>,
+        message_text: impl Into<String>,
+        extra: Map<String, Value>,
+    ) -> Self {
+        Self::new(
+            label,
+            ButtonAction::Message {
+                message_text: message_text.into(),
+                extra: Some(extra),
+            },
+        )
+    }
+
+    pub fn share(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonAction::Share)
+    }
+
+    pub fn operator(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonAction::Operator)
+    }
+
+    pub fn invite(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonAction::Invite)
+    }
+
+    pub fn mention(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonAction::Mention)
+    }
+
+    pub fn invite_member(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonAction::InviteMember)
+    }
+
+    pub fn settings(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonAction::Settings)
+    }
+
+    pub fn guide(label: impl Into<String>) -> Self {
+        Self::new(label, ButtonAction::Guide)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

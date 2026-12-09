@@ -2,6 +2,7 @@
 
 ## 미출시
 
+- [MedeiaBeliar/kakaotalk-bot-rs](https://github.com/MedeiaBeliar/kakaotalk-bot-rs) `5d7afc0`의 감사 수정 반영(Apache-2.0, [NOTICE](NOTICE)): 웹훅 1초 통합 마감과 순차 웹훅 유한 FIFO, 게이트웨이 시퀀스 갭·재개 확인·`READY` 이전 `DISPATCH` 차단, 첫 체크포인트 초기화, REST·이벤트·종료 사유의 `Debug`/`Display` 마스킹, WebSocket 업그레이드·핸드셰이크·쓰기 시간 제한과 1 MiB 프레임 상한, SHA-256 고정 폭 상수 시간 비교, `SendReceipt` 총계 검증, `SkillResponse::validate`, 유한 ACK 채널, `MemoryDialogueStore::bounded`, 빈 `callbackToken` 정규화.
 ## v0.1.2 - 2026-12-09
 
 - 배포 철회(yanked)된 `serde`, `serde_core`, `serde_derive` `1.0.229` → `1.0.230` 갱신, `kakaotalk-bot-macros` 테스트 전용 의존성을 경로 의존성으로 바꿔 crates.io 배포 시 순환 의존 해소.

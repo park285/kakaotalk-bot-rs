@@ -120,6 +120,21 @@ impl QuickReply {
             extra: None,
         }
     }
+
+    pub fn label_only(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            action: QuickReplyAction::Message,
+            message_text: None,
+            extra: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_extra(mut self, extra: Map<String, Value>) -> Self {
+        self.extra = Some(extra);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

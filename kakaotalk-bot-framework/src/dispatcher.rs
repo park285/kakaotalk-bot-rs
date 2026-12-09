@@ -6,7 +6,9 @@ use std::time::Duration;
 use kakaotalk_bot::model::SkillResponse;
 use kakaotalk_bot_runtime::clock::{Clock, SystemClock};
 use kakaotalk_bot_runtime::egress::{DeliveryOutcome, Sender};
-use kakaotalk_bot_runtime::ingress::{AdmissionOutcome, EventEnvelope, EventSink, SinkError};
+use kakaotalk_bot_runtime::ingress::{
+    AdmissionOutcome, EventEnvelope, EventSink, IngressSource, SinkError,
+};
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::task::AbortHandle;
 
@@ -184,12 +186,33 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
             self.sender.clone(),
             Arc::clone(&self.clock),
         );
-        let meta = ctx.meta().clone();
-        let outcome = self.run_pipeline(ctx, &permit_slot).await;
-        for mw in self.router.middlewares().iter().rev() {
-            mw.after(&meta, &outcome).await;
+        let budget = self.effective_timeout(&permit_slot).await;
+        let start = tokio::time::Instant::now();
+        let meta = (!self.router.middlewares().is_empty()).then(|| ctx.meta().clone());
+        let outcome = match tokio::time::timeout(budget, self.run_pipeline(ctx, &permit_slot)).await
+        {
+            Ok(outcome) => outcome,
+            Err(_) => DispatchOutcome::TimedOut {
+                error_reply: tokio::time::timeout(
+                    self.handler_timeout,
+                    self.maybe_send_error_reply(&permit_slot),
+                )
+                .await
+                .ok()
+                .flatten(),
+            },
+        };
+        if let Some(meta) = meta {
+            let remaining = budget.saturating_sub(start.elapsed());
+            let _ = tokio::time::timeout(remaining, self.run_after(&meta, &outcome)).await;
         }
         outcome
+    }
+
+    async fn run_after(&self, meta: &EventMeta, outcome: &DispatchOutcome) {
+        for middleware in self.router.middlewares().iter().rev() {
+            middleware.after(meta, outcome).await;
+        }
     }
 
     async fn run_pipeline(&self, mut ctx: Context<S>, permit_slot: &PermitSlot) -> DispatchOutcome {
@@ -205,7 +228,7 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
         if let Some(cmd) = parsed {
             ctx.set_command(cmd);
         }
-        self.invoke_with_budget(handler, ctx, permit_slot).await
+        self.invoke(handler, ctx, permit_slot).await
     }
 
     async fn effective_timeout(&self, permit_slot: &PermitSlot) -> Duration {
@@ -215,28 +238,23 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
         }
     }
 
-    async fn invoke_with_budget(
+    async fn invoke(
         &self,
         handler: crate::router::HandlerFn<S>,
         ctx: Context<S>,
         permit_slot: &PermitSlot,
     ) -> DispatchOutcome {
-        let budget = self.effective_timeout(permit_slot).await;
-        match tokio::time::timeout(budget, handler(ctx)).await {
-            Ok(Ok(response)) => {
+        match handler(ctx).await {
+            Ok(response) => {
                 let delivery = send_if_available(permit_slot, response).await;
                 DispatchOutcome::Handled { delivery }
             }
-            Ok(Err(err)) => {
+            Err(err) => {
                 let error_reply = self.maybe_send_error_reply(permit_slot).await;
                 DispatchOutcome::HandlerFailed {
                     detail: err.detail,
                     error_reply,
                 }
-            }
-            Err(_) => {
-                let error_reply = self.maybe_send_error_reply(permit_slot).await;
-                DispatchOutcome::TimedOut { error_reply }
             }
         }
     }
@@ -265,7 +283,6 @@ pub struct Dispatcher<S = ()> {
     policy: DispatchPolicy,
     max_active_rooms: usize,
     semaphore: Arc<Semaphore>,
-    sequential_lock: Arc<Mutex<()>>,
     rooms: Arc<Mutex<RoomQueues>>,
     tracker: Arc<TaskTracker>,
 }
@@ -286,7 +303,6 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
             policy,
             max_active_rooms: DEFAULT_MAX_ACTIVE_ROOMS,
             semaphore: Arc::new(Semaphore::new(concurrency)),
-            sequential_lock: Arc::new(Mutex::new(())),
             rooms: Arc::new(Mutex::new(RoomQueues::new())),
             tracker: Arc::new(TaskTracker::new()),
         }
@@ -357,9 +373,14 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
         &self,
         envelope: EventEnvelope,
         room_queue_capacity: usize,
+        global: bool,
     ) -> AdmissionOutcome {
         let mut guard = self.rooms.lock().await;
-        let room_key_ref = room_key_str(&envelope);
+        let room_key_ref = if global {
+            "__global__"
+        } else {
+            room_key_str(&envelope)
+        };
         if let Some(queue) = guard.rooms.get_mut(room_key_ref) {
             if queue.len() >= room_queue_capacity {
                 return AdmissionOutcome::Rejected {
@@ -420,15 +441,24 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
 impl<S: Send + Sync + 'static> EventSink for Dispatcher<S> {
     async fn admit(&self, envelope: EventEnvelope) -> Result<AdmissionOutcome, SinkError> {
         match self.policy {
+            DispatchPolicy::Sequential if envelope.source == IngressSource::Webhook => Ok(self
+                .submit_per_room(envelope, DEFAULT_ROOM_QUEUE_CAPACITY, true)
+                .await),
             DispatchPolicy::Sequential => {
-                let _guard = self.sequential_lock.lock().await;
+                let Ok(_permit) = self.semaphore.acquire().await else {
+                    return Err(SinkError::Failed {
+                        detail: "dispatcher closed".to_owned(),
+                    });
+                };
                 let _ = self.core.execute(envelope).await;
                 Ok(AdmissionOutcome::Accepted)
             }
             DispatchPolicy::PerRoom {
                 room_queue_capacity,
                 ..
-            } => Ok(self.submit_per_room(envelope, room_queue_capacity).await),
+            } => Ok(self
+                .submit_per_room(envelope, room_queue_capacity, false)
+                .await),
             DispatchPolicy::Concurrent { .. } => Ok(self.submit_concurrent(envelope)),
         }
     }
@@ -488,18 +518,14 @@ async fn pop_room_event(rooms: &Mutex<RoomQueues>, room_key: &str) -> Option<Eve
     next
 }
 
-const fn policy_concurrency(policy: DispatchPolicy) -> usize {
+fn policy_concurrency(policy: DispatchPolicy) -> usize {
     match policy {
         DispatchPolicy::Sequential => 1,
         DispatchPolicy::PerRoom {
             max_concurrency, ..
         }
         | DispatchPolicy::Concurrent { max_concurrency } => {
-            if max_concurrency == 0 {
-                1
-            } else {
-                max_concurrency
-            }
+            max_concurrency.clamp(1, Semaphore::MAX_PERMITS)
         }
     }
 }

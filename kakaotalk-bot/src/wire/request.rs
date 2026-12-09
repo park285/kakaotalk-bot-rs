@@ -50,7 +50,11 @@ fn endpoint_url(base_url: &str, path: &str) -> Result<String, WireBuildError> {
     let valid_scheme = uri.scheme_str().is_some_and(|scheme| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
     });
-    if !valid_scheme || uri.authority().is_none() || uri.query().is_some() {
+    let valid_authority = uri
+        .authority()
+        .is_some_and(|a| !a.host().is_empty() && !a.as_str().contains('@'));
+    if !valid_scheme || !valid_authority || uri.query().is_some() || base_url.contains(['#', '\\'])
+    {
         return Err(WireBuildError::InvalidBaseUrl(base_url.to_owned()));
     }
     Ok(format!("{trimmed}{path}"))
@@ -58,7 +62,7 @@ fn endpoint_url(base_url: &str, path: &str) -> Result<String, WireBuildError> {
 
 fn auth_header(token: &BotToken) -> Result<HeaderValue, WireBuildError> {
     let raw = Zeroizing::new(format!("KakaoAK {}", token.expose()));
-    let mut value = HeaderValue::from_str(&raw)?;
+    let mut value = HeaderValue::from_maybe_shared(Bytes::from_owner(raw))?;
     value.set_sensitive(true);
     Ok(value)
 }
@@ -97,7 +101,8 @@ pub fn build_callback_request(
 ) -> Result<Request<Bytes>, WireBuildError> {
     let url = endpoint_url(base_url, PATH_CALLBACK)?;
     let header_name = HeaderName::from_static("x-bot-callback-token");
-    let mut header_value = HeaderValue::from_str(callback_token.expose())?;
+    let bytes = Bytes::from_owner(Zeroizing::new(callback_token.expose().to_owned()));
+    let mut header_value = HeaderValue::from_maybe_shared(bytes)?;
     header_value.set_sensitive(true);
     build_json_post(
         &url,

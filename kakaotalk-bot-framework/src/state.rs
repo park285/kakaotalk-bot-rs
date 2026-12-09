@@ -43,11 +43,19 @@ pub trait DialogueStore: Send + Sync {
 #[derive(Debug, Default)]
 pub struct MemoryDialogueStore {
     entries: Mutex<HashMap<DialogueScope, Value>>,
+    max_entries: Option<usize>,
 }
 
 impl MemoryDialogueStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn bounded(max_entries: usize) -> Self {
+        Self {
+            max_entries: Some(max_entries),
+            ..Self::default()
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -81,10 +89,17 @@ impl DialogueStore for MemoryDialogueStore {
         scope: &DialogueScope,
         value: Value,
     ) -> impl Future<Output = Result<(), DialogueStoreError>> + Send {
-        self.entries
+        let mut entries = self
+            .entries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(scope.clone(), value);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.max_entries.is_some_and(|max| entries.len() >= max) && !entries.contains_key(scope)
+        {
+            return std::future::ready(Err(DialogueStoreError::Storage {
+                detail: "dialogue store capacity reached".to_owned(),
+            }));
+        }
+        entries.insert(scope.clone(), value);
         std::future::ready(Ok(()))
     }
 

@@ -8,11 +8,11 @@ use crate::model::{BotGroupKey, BotUserKey, CallbackToken, TokenError};
 
 pub const OP_DISPATCH: u64 = 0;
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum EventError {
-    #[error("invalid event JSON: {0}")]
-    Json(#[from] serde_json::Error),
+    #[error("invalid event JSON at line {}, column {}", .0.line(), .0.column())]
+    Json(#[source] serde_json::Error),
     #[error("unexpected opcode {actual}; expected DISPATCH (0)")]
     UnexpectedOpcode { actual: u64 },
     #[error("missing DISPATCH event type field `t`")]
@@ -23,13 +23,31 @@ pub enum EventError {
     InvalidCallbackToken(#[from] TokenError),
 }
 
+impl From<serde_json::Error> for EventError {
+    fn from(error: serde_json::Error) -> Self {
+        if error.is_data() {
+            return Self::Json(serde::de::Error::custom(format_args!(
+                "invalid event field at line {} column {}",
+                error.line(),
+                error.column()
+            )));
+        }
+        Self::Json(error)
+    }
+}
+
+impl std::fmt::Debug for EventError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
 #[derive(Debug)]
 pub struct Dispatch {
     pub sequence: Option<u64>,
     pub event: Event,
 }
 
-#[derive(Debug)]
 #[non_exhaustive]
 pub enum Event {
     MessageCreate(MessageCreateEvent),
@@ -38,6 +56,22 @@ pub enum Event {
     Leave(LeaveEvent),
     AdReward(AdRewardEvent),
     Unrecognized { kind: String, data: Value },
+}
+
+impl std::fmt::Debug for Event {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MessageCreate(event) => f.debug_tuple("MessageCreate").field(event).finish(),
+            Self::Entrance(event) => f.debug_tuple("Entrance").field(event).finish(),
+            Self::ChatJoin(event) => f.debug_tuple("ChatJoin").field(event).finish(),
+            Self::Leave(event) => f.debug_tuple("Leave").field(event).finish(),
+            Self::AdReward(event) => f.debug_tuple("AdReward").field(event).finish(),
+            Self::Unrecognized { kind, .. } => f
+                .debug_struct("Unrecognized")
+                .field("kind", kind)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl Event {
@@ -76,7 +110,6 @@ pub struct MessageCreateEvent {
     pub callback_token: Option<CallbackToken>,
 }
 
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct EntranceEvent {
     pub bot_group_key: BotGroupKey,
@@ -84,6 +117,17 @@ pub struct EntranceEvent {
     pub params: Map<String, Value>,
     pub timestamp: String,
     pub callback_token: Option<CallbackToken>,
+}
+
+impl std::fmt::Debug for EntranceEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EntranceEvent")
+            .field("bot_group_key", &self.bot_group_key)
+            .field("inviter", &self.inviter)
+            .field("timestamp", &self.timestamp)
+            .field("callback_token", &self.callback_token)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -102,7 +146,6 @@ pub struct LeaveEvent {
     pub timestamp: String,
 }
 
-#[derive(Debug)]
 #[non_exhaustive]
 pub struct AdRewardEvent {
     pub bot_group_key: BotGroupKey,
@@ -110,6 +153,17 @@ pub struct AdRewardEvent {
     pub params: Map<String, Value>,
     pub timestamp: String,
     pub callback_token: Option<CallbackToken>,
+}
+
+impl std::fmt::Debug for AdRewardEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdRewardEvent")
+            .field("bot_group_key", &self.bot_group_key)
+            .field("viewer", &self.viewer)
+            .field("timestamp", &self.timestamp)
+            .field("callback_token", &self.callback_token)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]
@@ -195,7 +249,8 @@ fn restore_optional_token(
     raw: Option<String>,
     received_at: SystemTime,
 ) -> Result<Option<CallbackToken>, EventError> {
-    raw.map(|value| CallbackToken::restore(value, received_at))
+    raw.filter(|value| !value.is_empty())
+        .map(|value| CallbackToken::restore(value, received_at))
         .transpose()
         .map_err(EventError::from)
 }
@@ -272,6 +327,17 @@ pub fn parse_dispatch(bytes: &[u8], received_at: SystemTime) -> Result<Dispatch,
 pub fn parse_dispatch_value(value: Value, received_at: SystemTime) -> Result<Dispatch, EventError> {
     let envelope: DispatchEnvelope = serde_json::from_value(value)?;
     parse_dispatch_envelope(envelope, received_at)
+}
+
+#[cfg(feature = "gateway")]
+pub(crate) fn parse_dispatch_parts(
+    sequence: Option<u64>,
+    kind: String,
+    data: Value,
+    received_at: SystemTime,
+) -> Result<Dispatch, EventError> {
+    let event = decode_event(kind, data, received_at)?;
+    Ok(Dispatch { sequence, event })
 }
 
 fn parse_dispatch_envelope(

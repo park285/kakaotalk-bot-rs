@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -16,6 +17,7 @@ use crate::wire::{
 };
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -82,12 +84,20 @@ impl CallbackError {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Client {
     token: BotToken,
     http: reqwest::Client,
-    base_url: String,
+    base_url: Arc<str>,
     max_response_bytes: usize,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("max_response_bytes", &self.max_response_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Client {
@@ -95,7 +105,9 @@ impl Client {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .timeout(DEFAULT_TIMEOUT)
+            .tcp_nodelay(true)
             .build()?;
         Ok(Self::with_http_client(token, http))
     }
@@ -104,14 +116,14 @@ impl Client {
         Self {
             token,
             http,
-            base_url: DEFAULT_API_BASE_URL.to_owned(),
+            base_url: Arc::from(DEFAULT_API_BASE_URL),
             max_response_bytes: MAX_RESPONSE_BODY_BYTES,
         }
     }
 
     #[must_use]
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into();
+        self.base_url = Arc::from(base_url.into());
         self
     }
 
@@ -211,7 +223,7 @@ impl Client {
             .headers(parts.headers)
             .body(body)
             .build()
-            .map_err(NotSentError::Connect)?;
+            .map_err(|err| NotSentError::Connect(err.without_url()))?;
         let response = self
             .http
             .execute(req)
@@ -224,6 +236,7 @@ impl Client {
 }
 
 fn classify_reqwest_error(err: reqwest::Error) -> ApiError {
+    let err = err.without_url();
     if err.is_builder() || err.is_connect() {
         ApiError::NotSent(NotSentError::Connect(err))
     } else {
@@ -291,4 +304,22 @@ fn append_bounded(buffer: &mut BytesMut, chunk: &[u8], limit: usize) -> Result<(
     }
     buffer.extend_from_slice(chunk);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloned_clients_share_endpoint_storage_and_hide_url_details() {
+        let client = Client::new(BotToken::new("fixture").expect("bot token"))
+            .expect("client")
+            .with_base_url("http://example.org/path?fixture-secret");
+        let clone = client.clone();
+        assert!(std::ptr::eq(
+            client.base_url.as_bytes(),
+            clone.base_url.as_bytes()
+        ));
+        assert!(!format!("{client:?}").contains("fixture-secret"));
+    }
 }

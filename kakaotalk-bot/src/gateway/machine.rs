@@ -4,13 +4,13 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::event::{Dispatch, parse_dispatch_value};
+use crate::event::{Dispatch, parse_dispatch_parts};
 use crate::model::BotToken;
 
 use super::protocol::{
-    CLOSE_AUTH_FAILED, CLOSE_INVALID_PAYLOAD, CLOSE_REPLACED, CLOSE_SESSION_TIMEOUT, OP_DISPATCH,
-    OP_HEARTBEAT_ACK, OP_HELLO, OP_READY, SessionState, encode_heartbeat, encode_identify,
-    encode_resume, parse_hello, parse_ready,
+    CLOSE_AUTH_FAILED, CLOSE_INVALID_PAYLOAD, CLOSE_REPLACED, CLOSE_SERVER_RESTART,
+    CLOSE_SESSION_TIMEOUT, IncomingFrame, OP_DISPATCH, OP_HEARTBEAT_ACK, OP_HELLO, OP_READY,
+    SessionState, encode_heartbeat, encode_identify, encode_resume, parse_hello, parse_ready,
 };
 
 pub const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -25,7 +25,7 @@ pub enum ResumePolicy {
     ExplicitCheckpoint,
 }
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum GatewayError {
     #[error("a gateway connection for this bot token is already active")]
@@ -34,14 +34,20 @@ pub enum GatewayError {
     Connect { detail: String },
     #[error("gateway TLS configuration failed: {detail}")]
     TlsConfig { detail: String },
-    #[error("gateway authentication failed (close 4001): {reason}")]
+    #[error("gateway authentication failed (close 4001)")]
     AuthFailed { reason: String },
-    #[error("gateway rejected payload (close 4003): {reason}")]
+    #[error("gateway rejected payload (close 4003)")]
     InvalidPayload { reason: String },
-    #[error("gateway connection replaced by another session (close 4004): {reason}")]
+    #[error("gateway connection replaced by another session (close 4004)")]
     SessionReplaced { reason: String },
-    #[error("gateway handshake closed before READY (code {code:?}): {reason}")]
+    #[error("gateway handshake closed before READY (code {code:?})")]
     HandshakeClosed { code: Option<u16>, reason: String },
+}
+
+impl fmt::Debug for GatewayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 #[non_exhaustive]
@@ -57,11 +63,10 @@ impl fmt::Debug for Signal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Dispatch(dispatch) => formatter.debug_tuple("Dispatch").field(dispatch).finish(),
-            Self::Disconnected { code, reason } => formatter
+            Self::Disconnected { code, .. } => formatter
                 .debug_struct("Disconnected")
                 .field("code", code)
-                .field("reason", reason)
-                .finish(),
+                .finish_non_exhaustive(),
             Self::Resumed => formatter.write_str("Resumed"),
             Self::SessionReset => formatter.write_str("SessionReset"),
             Self::UnrecognizedFrame { op, raw } => formatter
@@ -89,13 +94,7 @@ pub enum Action {
 impl fmt::Debug for Action {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SendFrame(frame) => {
-                if frame.contains("\"token\"") {
-                    formatter.write_str("SendFrame([REDACTED])")
-                } else {
-                    formatter.debug_tuple("SendFrame").field(frame).finish()
-                }
-            }
+            Self::SendFrame(_) => formatter.write_str("SendFrame([REDACTED])"),
             Self::ScheduleHeartbeat(delay) => formatter
                 .debug_tuple("ScheduleHeartbeat")
                 .field(delay)
@@ -137,6 +136,7 @@ pub struct StateMachine {
     awaiting_ack: bool,
     backoff: Duration,
     pending_session_reset: bool,
+    received_sequence: u64,
 }
 
 impl StateMachine {
@@ -158,6 +158,7 @@ impl StateMachine {
             awaiting_ack: false,
             backoff: INITIAL_BACKOFF,
             pending_session_reset: false,
+            received_sequence: 0,
         }
     }
 
@@ -202,16 +203,15 @@ impl StateMachine {
         if self.is_terminated() {
             return Vec::new();
         }
-        let Ok(value) = serde_json::from_str::<Value>(text) else {
+        let Ok(frame) = serde_json::from_str::<IncomingFrame>(text) else {
             return unrecognized(None, text);
         };
-        let op = value.get("op").and_then(Value::as_u64);
-        match op {
-            Some(OP_HELLO) => self.handle_hello(&value, text),
-            Some(OP_READY) => self.handle_ready(&value, text),
-            Some(OP_DISPATCH) => self.handle_dispatch(value, text, received_at),
-            Some(OP_HEARTBEAT_ACK) => self.handle_heartbeat_ack(),
-            _ => unrecognized(op, text),
+        match frame.op {
+            OP_HELLO => self.handle_hello(frame.d, text),
+            OP_READY => self.handle_ready(frame.d, text),
+            OP_DISPATCH => self.handle_dispatch(frame, text, received_at),
+            OP_HEARTBEAT_ACK => self.handle_heartbeat_ack(),
+            op => unrecognized(Some(op), text),
         }
     }
 
@@ -261,7 +261,12 @@ impl StateMachine {
         if reset_required && self.session.take().is_some() {
             self.pending_session_reset = true;
         }
-        let delay = self.next_backoff();
+        let delay =
+            if code == Some(CLOSE_SERVER_RESTART) && matches!(prev_phase, Phase::Active { .. }) {
+                Duration::ZERO
+            } else {
+                self.next_backoff()
+            };
         vec![
             Action::CancelHeartbeat,
             Action::CancelHandshakeTimeout,
@@ -270,16 +275,20 @@ impl StateMachine {
         ]
     }
 
-    fn handle_hello(&mut self, value: &Value, raw: &str) -> Vec<Action> {
+    fn handle_hello(&mut self, data: Option<Value>, raw: &str) -> Vec<Action> {
         if self.phase != Phase::AwaitingHello {
             return unrecognized(Some(OP_HELLO), raw);
         }
-        let Some(hello) = parse_hello(value).filter(|data| data.heartbeat_interval > 0) else {
+        let Some(hello) = data
+            .and_then(parse_hello)
+            .filter(|hello| hello.heartbeat_interval > 0)
+        else {
             return unrecognized(Some(OP_HELLO), raw);
         };
         let period = heartbeat_period_from_ms(hello.heartbeat_interval);
         self.awaiting_ack = false;
         if let Some(session) = &self.session {
+            self.received_sequence = session.last_sequence;
             self.phase = Phase::Resuming {
                 heartbeat_period: period,
             };
@@ -299,12 +308,12 @@ impl StateMachine {
         }
     }
 
-    fn handle_ready(&mut self, value: &Value, raw: &str) -> Vec<Action> {
+    fn handle_ready(&mut self, data: Option<Value>, raw: &str) -> Vec<Action> {
         let phase = self.phase;
         if !matches!(phase, Phase::Identifying { .. } | Phase::Resuming { .. }) {
             return unrecognized(Some(OP_READY), raw);
         }
-        let Some(ready) = parse_ready(value) else {
+        let Some(ready) = data.and_then(parse_ready) else {
             return unrecognized(Some(OP_READY), raw);
         };
         let same_session = self
@@ -315,6 +324,7 @@ impl StateMachine {
         self.backoff = INITIAL_BACKOFF;
         match phase {
             Phase::Identifying { heartbeat_period } => {
+                self.received_sequence = 0;
                 self.session = Some(SessionState {
                     session_id: ready.session_id,
                     last_sequence: 0,
@@ -354,6 +364,7 @@ impl StateMachine {
                 Action::Emit(Signal::Resumed),
             ];
         }
+        self.received_sequence = 0;
         self.session = Some(SessionState {
             session_id,
             last_sequence: 0,
@@ -364,15 +375,27 @@ impl StateMachine {
         ]
     }
 
-    fn handle_dispatch(&mut self, value: Value, raw: &str, received_at: SystemTime) -> Vec<Action> {
-        let Ok(dispatch) = parse_dispatch_value(value, received_at) else {
+    fn handle_dispatch(
+        &mut self,
+        frame: IncomingFrame,
+        raw: &str,
+        received_at: SystemTime,
+    ) -> Vec<Action> {
+        if !self.is_active_or_resuming() {
+            return unrecognized(Some(OP_DISPATCH), raw);
+        }
+        let (Some(sequence @ 1..), Some(kind), Some(data)) = (frame.s, frame.t, frame.d) else {
             return unrecognized(Some(OP_DISPATCH), raw);
         };
-        if self.resume_policy == ResumePolicy::ReceivedSequence
-            && let Some(seq) = dispatch.sequence
-            && let Some(session) = self.session.as_mut()
-        {
-            session.last_sequence = seq;
+        if sequence > self.received_sequence.saturating_add(1) {
+            return vec![Action::CloseConnection];
+        }
+        let Ok(dispatch) = parse_dispatch_parts(Some(sequence), kind, data, received_at) else {
+            return unrecognized(Some(OP_DISPATCH), raw);
+        };
+        self.received_sequence = self.received_sequence.max(sequence);
+        if self.resume_policy == ResumePolicy::ReceivedSequence {
+            self.acknowledge_sequence(sequence);
         }
         let mut actions = self.confirm_resume_if_pending();
         actions.push(Action::Emit(Signal::Dispatch(dispatch)));
@@ -380,6 +403,9 @@ impl StateMachine {
     }
 
     fn handle_heartbeat_ack(&mut self) -> Vec<Action> {
+        if !self.awaiting_ack {
+            return Vec::new();
+        }
         self.awaiting_ack = false;
         self.confirm_resume_if_pending()
     }

@@ -139,11 +139,10 @@ impl fmt::Debug for LifecycleSignal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Connected => f.write_str("Connected"),
-            Self::Disconnected { code, reason } => f
+            Self::Disconnected { code, .. } => f
                 .debug_struct("Disconnected")
                 .field("code", code)
-                .field("reason", reason)
-                .finish(),
+                .finish_non_exhaustive(),
             Self::Resumed => f.write_str("Resumed"),
             Self::SessionReset { generation } => f
                 .debug_struct("SessionReset")

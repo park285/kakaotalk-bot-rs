@@ -1,4 +1,5 @@
-#[cfg(all(test, feature = "gateway"))]
+#[cfg(feature = "gateway")]
+#[cfg(test)]
 mod gateway_machine {
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -120,6 +121,7 @@ mod gateway_machine {
             serde_json::from_str::<Value>(sent).expect("json"),
             frames["resume"]
         );
+        let _ = machine.on_heartbeat_tick();
         let ack = machine.on_text_frame(&frames["heartbeat_ack"].to_string(), UNIX_EPOCH);
         assert!(matches!(ack.as_slice(), [Action::Emit(Signal::Resumed)]));
     }
@@ -139,7 +141,7 @@ mod gateway_machine {
                 Action::CancelHandshakeTimeout,
                 Action::Emit(Signal::Disconnected { code: Some(1001), .. }),
                 Action::ReconnectAfter(delay)
-            ] if *delay == INITIAL_BACKOFF
+            ] if *delay == Duration::ZERO
         ));
 
         let _ = machine.on_connected();
@@ -152,6 +154,35 @@ mod gateway_machine {
                 Action::Emit(Signal::Resumed),
                 Action::Emit(Signal::Dispatch(_))
             ]
+        ));
+    }
+
+    #[test]
+    fn consecutive_1001_outside_active_phase_uses_backoff() {
+        let mut machine = make_machine(None);
+        let _ = machine.on_connected();
+        let disc = machine.on_disconnected(Some(CLOSE_SERVER_RESTART), "restart".to_owned());
+        assert!(matches!(
+            disc.as_slice(),
+            [
+                Action::CancelHeartbeat,
+                Action::CancelHandshakeTimeout,
+                Action::Emit(Signal::Disconnected { code: Some(1001), .. }),
+                Action::ReconnectAfter(delay)
+            ] if *delay == INITIAL_BACKOFF
+        ));
+    }
+
+    #[test]
+    fn dispatch_before_ready_is_treated_as_unrecognized() {
+        let events = events_fixture();
+        let mut machine = make_machine(None);
+        let _ = machine.on_connected();
+        let early =
+            machine.on_text_frame(&events["gateway_message_create"].to_string(), UNIX_EPOCH);
+        assert!(matches!(
+            early.as_slice(),
+            [Action::Emit(Signal::UnrecognizedFrame { op: Some(0), .. })]
         ));
     }
 
@@ -380,5 +411,65 @@ mod gateway_machine {
             raw: r#"{"session_id":"secret-in-raw"}"#.to_owned(),
         };
         assert!(!format!("{sig:?}").contains("secret-in-raw"));
+    }
+
+    #[test]
+    fn gateway_dispatch_requires_positive_sequence_and_never_rewinds() {
+        let mut machine = make_machine(None);
+        establish_session(&mut machine);
+        let mut event = events_fixture()["gateway_message_create"].clone();
+        for seq in [None, Some(0)] {
+            event["s"] = serde_json::json!(seq);
+            let actions = machine.on_text_frame(&event.to_string(), UNIX_EPOCH);
+            assert!(matches!(
+                &actions[..],
+                [Action::Emit(Signal::UnrecognizedFrame { .. })]
+            ));
+        }
+        for seq in [1, 2, 1] {
+            event["s"] = seq.into();
+            let _ = machine.on_text_frame(&event.to_string(), UNIX_EPOCH);
+        }
+        assert_eq!(machine.session().expect("ready").last_sequence, 2);
+    }
+
+    #[test]
+    fn forward_gap_requests_recovery_from_the_last_sequence() {
+        let mut machine = make_machine(None);
+        establish_session(&mut machine);
+        let mut event = events_fixture()["gateway_message_create"].clone();
+        let _ = machine.on_text_frame(&event.to_string(), UNIX_EPOCH);
+        event["s"] = 3.into();
+        let actions = machine.on_text_frame(&event.to_string(), UNIX_EPOCH);
+        assert!(actions.iter().any(|a| matches!(a, Action::CloseConnection)));
+        assert_eq!(machine.session().expect("session").last_sequence, 1);
+    }
+
+    #[test]
+    fn gateway_diagnostics_omit_peer_close_text() {
+        let mut machine = make_machine(None);
+        let actions = machine.on_disconnected(Some(CLOSE_AUTH_FAILED), "fixture-secret".to_owned());
+        let Some(Action::Terminate(error)) = actions.last() else {
+            panic!("expected fatal close")
+        };
+        assert!(!format!("{error:?} {error}").contains("fixture-secret"));
+    }
+
+    #[test]
+    fn resume_waits_for_a_solicited_ack() {
+        let frames = frames_fixture();
+        let mut machine = make_machine(Some(SessionState {
+            session_id: "s".to_owned(),
+            last_sequence: 3,
+        }));
+        let _ = machine.on_connected();
+        let _ = machine.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
+        let ack = frames["heartbeat_ack"].to_string();
+        assert!(machine.on_text_frame(&ack, UNIX_EPOCH).is_empty());
+        let _ = machine.on_heartbeat_tick();
+        assert!(matches!(
+            machine.on_text_frame(&ack, UNIX_EPOCH).as_slice(),
+            [Action::Emit(Signal::Resumed)]
+        ));
     }
 }

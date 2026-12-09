@@ -375,4 +375,76 @@ mod dispatcher_and_bot {
         ));
         assert_eq!(mock.recorded_callbacks().len(), 1);
     }
+
+    #[derive(Debug)]
+    struct WaitingMiddleware {
+        wait_before: bool,
+    }
+
+    impl Middleware<()> for WaitingMiddleware {
+        fn before<'a>(&'a self, _ctx: &'a mut Context) -> BoxFuture<'a, MiddlewareOutcome> {
+            if self.wait_before {
+                Box::pin(std::future::pending())
+            } else {
+                Box::pin(std::future::ready(MiddlewareOutcome::Continue))
+            }
+        }
+
+        fn after<'a>(
+            &'a self,
+            _meta: &'a EventMeta,
+            _outcome: &'a DispatchOutcome,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn middleware_cannot_hold_a_dispatch_slot_indefinitely() {
+        for wait_before in [true, false] {
+            let router = Router::new().middleware(Arc::new(WaitingMiddleware { wait_before }));
+            let dispatcher =
+                Dispatcher::new(router, Arc::new(()), Sender::from_mock(MockSender::new()))
+                    .with_handler_timeout(Duration::from_millis(100));
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(1),
+                dispatcher.dispatch_now(msg_envelope("r", "hello", SystemTime::now())),
+            )
+            .await;
+            assert!(outcome.is_ok());
+        }
+    }
+
+    #[test]
+    fn concurrency_configuration_accepts_large_limits_without_panicking() {
+        let dispatcher = Dispatcher::new(
+            Router::new(),
+            Arc::new(()),
+            Sender::from_mock(MockSender::new()),
+        )
+        .with_policy(DispatchPolicy::Concurrent {
+            max_concurrency: usize::MAX,
+        });
+        assert!(matches!(
+            dispatcher.policy(),
+            DispatchPolicy::Concurrent { .. }
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sequential_webhook_acknowledges_before_handler_completes() {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::clone(&release);
+        let router =
+            Router::new().on_message(move |_ctx: Context| Arc::clone(&gate).notified_owned());
+        let dispatcher =
+            Dispatcher::new(router, Arc::new(()), Sender::from_mock(MockSender::new()))
+                .with_policy(DispatchPolicy::Sequential);
+        let mut event = msg_envelope("room", "hello", SystemTime::now());
+        event.source = IngressSource::Webhook;
+        let ack = tokio::time::timeout(Duration::from_millis(800), dispatcher.admit(event)).await;
+        assert!(matches!(ack, Ok(Ok(AdmissionOutcome::Accepted))));
+        release.notify_one();
+        assert!(dispatcher.wait_idle(Duration::from_secs(1)).await);
+    }
 }

@@ -11,7 +11,7 @@ mod contract_vectors {
         ItemListAlignment, ItemListSummary, KeyError, LimitError, Link, ListCard, ListItem,
         ListItemAction, MentionTarget, Mentions, Outputs, Profile, QuickReplies, QuickReply,
         SimpleImage, SimpleText, SkillResponse, TextCard, Thumbnail, TokenError, UtteranceRequest,
-        UtteranceType, limits,
+        UtteranceType, ValidationError, limits,
     };
     use kakaotalk_bot::wire::{
         DEFAULT_API_BASE_URL, DecodeError, MAX_RESPONSE_BODY_BYTES, RejectionKind, UnknownOutcome,
@@ -544,5 +544,189 @@ mod contract_vectors {
         let encoded = serde_json::to_value(&card).expect("serialize");
         assert!(encoded.get("profile").is_some());
         assert!(encoded.get("head").is_none());
+    }
+
+    #[test]
+    fn empty_callback_token_string_parses_as_absent() {
+        let raw = br#"{"op":0,"t":"MESSAGE_CREATE","d":{"id":1,"content":"hi","timestamp":"2026-06-09T12:34:56Z","isChannelChatroom":false,"botGroupKey":"g1","botUserKey":"u1","callbackToken":""}}"#;
+        let parsed = parse_dispatch(raw, UNIX_EPOCH).expect("empty callbackToken ok");
+        let Event::MessageCreate(msg) = parsed.event else {
+            panic!("expected MessageCreate");
+        };
+        assert!(msg.callback_token.is_none());
+    }
+
+    #[test]
+    fn skill_response_validation_enforces_official_limits() {
+        let too_long = SkillResponse::simple_text("a".repeat(limits::SIMPLE_TEXT_MAX_CHARS + 1));
+        assert!(matches!(
+            too_long.validate(),
+            Err(ValidationError::TextTooLong {
+                field: "simpleText.text",
+                ..
+            })
+        ));
+
+        let invalid_carousel_header =
+            SkillResponse::new(Outputs::single(Component::Carousel(Carousel {
+                cards: CarouselCards::TextCard(vec![TextCard {
+                    title: "t".to_owned(),
+                    description: "d".to_owned(),
+                    buttons: vec![Button::share("공유")],
+                    button_layout: None,
+                }]),
+                header: Some(CarouselHeader {
+                    title: "h".to_owned(),
+                    description: "d".to_owned(),
+                    thumbnail: sample_thumbnail(),
+                }),
+            })));
+        assert!(matches!(
+            invalid_carousel_header.validate(),
+            Err(ValidationError::UnsupportedCarouselHeader {
+                carousel_type: "textCard"
+            })
+        ));
+    }
+
+    #[test]
+    fn skill_response_validation_enforces_chatroom_rules_and_transient_errors() {
+        let channel_only_carousel =
+            SkillResponse::new(Outputs::single(Component::Carousel(Carousel {
+                cards: CarouselCards::TextCard(vec![TextCard {
+                    title: "t".to_owned(),
+                    description: "d".to_owned(),
+                    buttons: vec![Button::share("공유")],
+                    button_layout: None,
+                }]),
+                header: None,
+            })));
+        assert!(channel_only_carousel.validate_for_chatroom(true).is_ok());
+        assert!(matches!(
+            channel_only_carousel.validate_for_chatroom(false),
+            Err(ValidationError::UnsupportedInChatroom {
+                feature: "carousel"
+            })
+        ));
+
+        let group_only_btn = SkillResponse::new(Outputs::single(Component::TextCard(TextCard {
+            title: "t".to_owned(),
+            description: "d".to_owned(),
+            buttons: vec![Button::invite("초대"), Button::guide("도움말")],
+            button_layout: Some(ButtonLayout::Horizontal),
+        })));
+        assert!(group_only_btn.validate_for_chatroom(false).is_ok());
+        assert!(matches!(
+            group_only_btn.validate_for_chatroom(true),
+            Err(ValidationError::UnsupportedInChatroom {
+                feature: "button.action.invite"
+            })
+        ));
+    }
+
+    #[test]
+    fn rejection_kind_classifies_transient_codes() {
+        assert!(RejectionKind::Internal.is_transient());
+        assert!(RejectionKind::QuotaExceeded.is_transient());
+        assert!(!RejectionKind::CallbackTokenSpent.is_transient());
+    }
+
+    #[test]
+    fn inconsistent_receipts_are_unknown() {
+        for (total, sent, failed) in [(2, 1, 0), (1, 2, 0), (0, u32::MAX, 1)] {
+            let body =
+                json_bytes(&json!({"totalCount":total,"sendCount":sent,"errorCount":failed}));
+            assert!(matches!(
+                decode_send_response(StatusCode::OK, &body),
+                Err(DecodeError::OutcomeUnknown(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn endpoint_rejects_credentials_and_fragments() {
+        let token = BotToken::new("fixture").expect("valid token");
+        for url in [
+            "https://example.org/path#fragment",
+            "https://name:fixture@example.org",
+        ] {
+            assert!(build_get_guide_request(url, &token).is_err());
+        }
+    }
+
+    #[test]
+    fn diagnostic_formatting_omits_untrusted_response_data() {
+        for raw in [
+            br#"{"code":-870,"msg":"fixture-secret","extras":{"message":"fixture-secret"}}"#
+                .as_slice(),
+            br#"{"session_id":"fixture-secret"}"#,
+            b"fixture-secret",
+        ] {
+            let error = decode_error_response(StatusCode::BAD_REQUEST, raw);
+            assert!(!format!("{error} {error:?}").contains("fixture-secret"));
+        }
+        let invalid = decode_send_response(
+            StatusCode::OK,
+            br#"{"totalCount":"fixture-secret","sendCount":0,"errorCount":0}"#,
+        )
+        .expect_err("invalid receipt");
+        assert!(!format!("{invalid} {invalid:?}").contains("fixture-secret"));
+    }
+
+    #[test]
+    fn dispatch_debug_omits_untyped_payloads() {
+        let raw = br#"{"op":0,"t":"FUTURE","d":{"callbackToken":"fixture-secret"}}"#;
+        let dispatch = parse_dispatch(raw, UNIX_EPOCH).expect("valid event");
+        assert!(!format!("{dispatch:?}").contains("fixture-secret"));
+        let Event::Unrecognized { data, .. } = dispatch.event else {
+            panic!("unknown event")
+        };
+        assert_eq!(data["callbackToken"], "fixture-secret");
+    }
+
+    #[test]
+    fn token_clones_share_the_same_zeroizing_allocation() {
+        let token = BotToken::new(String::from("fixture-token")).expect("valid");
+        let cloned = token.clone();
+        assert!(std::ptr::eq(token.expose(), cloned.expose()));
+    }
+
+    #[test]
+    fn malformed_events_do_not_format_input_values() {
+        let error =
+            parse_dispatch(br#"{"op":"fixture-secret"}"#, UNIX_EPOCH).expect_err("invalid opcode");
+        assert!(!format!("{error} {error:?}").contains("fixture-secret"));
+        let source = std::error::Error::source(&error).expect("JSON source");
+        assert!(!format!("{source}").contains("fixture-secret"));
+    }
+
+    #[test]
+    fn carousel_item_card_fields_apply_to_all_items() {
+        let card = sample_item_card(ItemCardHeader::Head(ItemHead {
+            title: "head".to_owned(),
+        }));
+        let mut other = card.clone();
+        other.image_title = None;
+        let carousel = Component::Carousel(Carousel {
+            header: Some(CarouselHeader {
+                title: "cover".to_owned(),
+                description: String::new(),
+                thumbnail: Thumbnail::new("https://example.org/cover"),
+            }),
+            cards: CarouselCards::ItemCard(vec![card, other]),
+        });
+        assert!(carousel.validate().is_err());
+    }
+
+    #[test]
+    fn lifecycle_debug_omits_free_form_params() {
+        for name in ["entrance", "ad_reward"] {
+            let mut raw = load_fixture(include_str!("../testdata/events.json"))[name].clone();
+            raw["d"]["params"] = json!({"callbackToken":"fixture-secret"});
+            let event = parse_dispatch(&json_bytes(&raw), UNIX_EPOCH)
+                .expect("valid dispatch")
+                .event;
+            assert!(!format!("{event:?}").contains("fixture-secret"));
+        }
     }
 }

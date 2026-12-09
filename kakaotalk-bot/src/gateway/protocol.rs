@@ -79,12 +79,21 @@ pub fn encode_resume(token: &BotToken, session: &SessionState) -> String {
     .to_string()
 }
 
-pub fn parse_hello(value: &Value) -> Option<HelloData> {
-    let data = value.get("d")?.clone();
+#[derive(Deserialize)]
+pub struct IncomingFrame {
+    pub op: u64,
+    #[serde(default)]
+    pub s: Option<u64>,
+    #[serde(default)]
+    pub t: Option<String>,
+    #[serde(default)]
+    pub d: Option<Value>,
+}
+
+pub fn parse_hello(data: Value) -> Option<HelloData> {
     serde_json::from_value(data).ok()
 }
 
-pub fn parse_ready(value: &Value) -> Option<ReadyData> {
-    let data = value.get("d")?.clone();
+pub fn parse_ready(data: Value) -> Option<ReadyData> {
     serde_json::from_value(data).ok()
 }

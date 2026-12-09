@@ -1,4 +1,5 @@
-#[cfg(all(test, feature = "client"))]
+#[cfg(feature = "client")]
+#[cfg(test)]
 mod client_integration {
     use std::convert::Infallible;
     use std::net::SocketAddr;
@@ -165,12 +166,13 @@ mod client_integration {
 
         let client = Client::new(BotToken::new("test-token").expect("token"))
             .expect("client")
-            .with_base_url(format!("http://{addr}"));
+            .with_base_url(format!("http://{addr}/fixture-secret"));
         let group = BotGroupKey::new("grp-1").expect("group");
         let err = client
             .send_message(&group, &SkillResponse::simple_text("hi"))
             .await
             .expect_err("connect fails");
+        assert!(!format!("{err} {err:?}").contains("fixture-secret"));
         assert!(matches!(err, ApiError::NotSent(_)));
     }
 

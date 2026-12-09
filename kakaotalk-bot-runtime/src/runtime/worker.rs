@@ -79,7 +79,7 @@ pub(super) type SpawnedTasks = (
     watch::Sender<Option<SessionRecord>>,
     AbortOnDrop<()>,
     mpsc::Sender<QueuedEnvelope>,
-    mpsc::UnboundedReceiver<AckOutcome>,
+    mpsc::Receiver<AckOutcome>,
     Arc<AtomicStats>,
     AbortOnDrop<()>,
 );
@@ -103,7 +103,7 @@ where
         Arc::clone(&hook),
     )));
     let (tx, rx) = mpsc::channel::<QueuedEnvelope>(queue_capacity);
-    let (ack_tx, ack_rx) = mpsc::unbounded_channel::<AckOutcome>();
+    let (ack_tx, ack_rx) = mpsc::channel::<AckOutcome>(queue_capacity);
     let stats = Arc::new(AtomicStats::default());
     let worker = AdmissionWorker {
         sink,
@@ -164,22 +164,24 @@ struct AdmissionWorker<S, H> {
 }
 
 impl<S: EventSink, H: LifecycleHook> AdmissionWorker<S, H> {
-    async fn run(
-        self,
-        mut rx: mpsc::Receiver<QueuedEnvelope>,
-        ack_tx: mpsc::UnboundedSender<AckOutcome>,
-    ) {
+    async fn run(self, mut rx: mpsc::Receiver<QueuedEnvelope>, ack_tx: mpsc::Sender<AckOutcome>) {
         while let Some(item) = rx.recv().await {
             let generation = item.envelope.session_generation;
             let epoch = item.epoch;
             let sequence = item.envelope.dispatch.sequence;
             let committed = self.admit_one(item.envelope).await;
-            let _ = ack_tx.send(AckOutcome {
-                generation,
-                epoch,
-                sequence,
-                committed,
-            });
+            if ack_tx
+                .send(AckOutcome {
+                    generation,
+                    epoch,
+                    sequence,
+                    committed,
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
         }
     }
 
@@ -222,7 +224,7 @@ impl<S: EventSink, H: LifecycleHook> AdmissionWorker<S, H> {
 }
 
 pub(super) struct ShutdownDrainer<'a> {
-    pub(super) ack_rx: &'a mut mpsc::UnboundedReceiver<AckOutcome>,
+    pub(super) ack_rx: &'a mut mpsc::Receiver<AckOutcome>,
     pub(super) gateway: &'a mut Gateway,
     pub(super) tracker: &'a mut SequenceTracker,
     pub(super) session_tx: watch::Sender<Option<SessionRecord>>,
@@ -237,8 +239,10 @@ impl ShutdownDrainer<'_> {
         saver: AbortOnDrop<()>,
         overloaded: u64,
     ) -> ShutdownReport {
-        let worker_clean = join_or_abort(worker, self.drain_timeout).await;
-        self.drain_remaining_acks();
+        let worker_clean = self.join_and_drain(worker).await;
+        while let Ok(ack) = self.ack_rx.try_recv() {
+            self.apply_ack(ack);
+        }
         if let Some(record) = build_session_record(self.gateway, self.tracker) {
             let _ = self.session_tx.send_replace(Some(record));
         }
@@ -249,20 +253,30 @@ impl ShutdownDrainer<'_> {
         self.stats.snapshot(overloaded, worker_clean && saver_clean)
     }
 
-    fn drain_remaining_acks(&mut self) {
-        while let Ok(ack) = self.ack_rx.try_recv() {
-            let Some(seq) = ack.sequence else {
-                continue;
-            };
-            if !ack.committed {
-                self.tracker
-                    .mark_failed_in_epoch(ack.generation, ack.epoch, seq);
-            } else if let Some(committed) =
-                self.tracker
-                    .mark_admitted_in_epoch(ack.generation, ack.epoch, seq)
-            {
-                self.gateway.acknowledge_sequence(committed);
+    async fn join_and_drain(&mut self, worker: AbortOnDrop<()>) -> bool {
+        let join = join_or_abort(worker, self.drain_timeout);
+        tokio::pin!(join);
+        loop {
+            tokio::select! {
+                clean = &mut join => break clean,
+                ack = self.ack_rx.recv() => match ack {
+                    Some(ack) => self.apply_ack(ack),
+                    None => break join.await,
+                },
             }
+        }
+    }
+
+    fn apply_ack(&mut self, ack: AckOutcome) {
+        let Some(seq) = ack.sequence else { return };
+        if !ack.committed {
+            self.tracker
+                .mark_failed_in_epoch(ack.generation, ack.epoch, seq);
+        } else if let Some(committed) =
+            self.tracker
+                .mark_admitted_in_epoch(ack.generation, ack.epoch, seq)
+        {
+            self.gateway.acknowledge_sequence(committed);
         }
     }
 }
@@ -282,4 +296,59 @@ async fn join_or_abort(mut task: AbortOnDrop<()>, timeout: Duration) -> bool {
     };
     task.disarm();
     clean
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ingress::NoopLifecycleHook;
+    use crate::session::NoopSessionStore;
+
+    #[derive(Debug)]
+    struct Accept;
+
+    impl EventSink for Accept {
+        fn admit(
+            &self,
+            _: EventEnvelope,
+        ) -> impl Future<Output = Result<AdmissionOutcome, crate::ingress::SinkError>> + Send
+        {
+            std::future::ready(Ok(AdmissionOutcome::Accepted))
+        }
+    }
+
+    #[tokio::test]
+    async fn outstanding_acks_are_bounded_by_queue_capacity() {
+        let (_session, _saver, tx, rx, stats, _worker) = spawn_runtime_tasks(
+            Arc::new(Accept),
+            Arc::new(NoopSessionStore),
+            Arc::new(NoopLifecycleHook),
+            (1, Duration::from_secs(1)),
+        );
+        for sequence in 1..=2 {
+            let dispatch = kakaotalk_bot::Dispatch {
+                sequence: Some(sequence),
+                event: kakaotalk_bot::Event::Unrecognized {
+                    kind: "fixture".to_owned(),
+                    data: serde_json::Value::Null,
+                },
+            };
+            assert!(
+                tx.send(QueuedEnvelope {
+                    envelope: EventEnvelope::new(
+                        dispatch,
+                        IngressSource::Gateway,
+                        std::time::SystemTime::UNIX_EPOCH
+                    ),
+                    epoch: 0
+                })
+                .await
+                .is_ok()
+            );
+        }
+        while stats.admitted.load(Ordering::Relaxed) < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(rx.len(), 1);
+    }
 }

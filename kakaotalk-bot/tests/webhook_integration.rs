@@ -1,4 +1,5 @@
-#[cfg(all(test, feature = "webhook"))]
+#[cfg(feature = "webhook")]
+#[cfg(test)]
 mod webhook_integration {
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -214,5 +215,110 @@ mod webhook_integration {
             outcome,
             Outcome::AdmitFailed(AdmitFailure::TimedOut)
         ));
+    }
+
+    struct PendingBody;
+
+    impl http_body::Body for PendingBody {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test]
+    async fn returns_400_when_body_read_times_out() {
+        let handler =
+            Handler::new(HeaderAuth::Disabled).with_body_read_timeout(Duration::from_millis(20));
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/webhook")
+            .header("content-type", "application/json")
+            .body(PendingBody)
+            .expect("req");
+        let (resp, outcome) = handler.handle(req, |_| async { Ok::<(), ()>(()) }).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(matches!(
+            outcome,
+            Outcome::BadRequest(BadRequestReason::BodyReadTimedOut)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn body_and_admission_share_one_deadline() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let delayed = DelayedBody {
+            ready: rx,
+            body: post_json(VALID_EVENT).into_body(),
+        };
+        let request = post_json(VALID_EVENT).map(|_| delayed);
+        let handler = Handler::new(HeaderAuth::Disabled);
+        let start = tokio::time::Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(650)).await;
+            tx.send(()).expect("body is being read");
+        });
+        let (response, _) = handler
+            .handle(request, |_| async {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                Ok::<_, ()>(())
+            })
+            .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(start.elapsed() <= Duration::from_secs(1));
+    }
+
+    struct DelayedBody<B> {
+        ready: tokio::sync::oneshot::Receiver<()>,
+        body: B,
+    }
+
+    impl<B: http_body::Body + Unpin> http_body::Body for DelayedBody<B> {
+        type Data = B::Data;
+        type Error = B::Error;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            if !self.body.is_end_stream() {
+                std::task::ready!(std::pin::Pin::new(&mut self.ready).poll(cx)).expect("ready");
+            }
+            std::pin::Pin::new(&mut self.body).poll_frame(cx)
+        }
+    }
+
+    #[test]
+    fn header_limit_stops_consuming_configuration_at_four() {
+        let count = std::cell::Cell::new(0);
+        let rules = (0..10).map(|i| {
+            count.set(count.get() + 1);
+            (format!("x-test-{i}"), "v")
+        });
+        assert!(matches!(
+            HeaderAuth::required(rules),
+            Err(HeaderAuthError::TooManyHeaders { actual: 10, .. })
+        ));
+        assert_eq!(count.get(), 4);
+        let unknown_length = (0..10)
+            .filter(|i| i % 2 == 0)
+            .map(|i| (format!("x-{i}"), "v"));
+        assert!(matches!(
+            HeaderAuth::required(unknown_length),
+            Err(HeaderAuthError::TooManyHeaders { actual: 4, .. })
+        ));
+    }
+
+    #[test]
+    fn body_error_diagnostics_omit_adapter_supplied_text() {
+        let error = BadRequestReason::BodyReadFailed {
+            detail: "fixture-secret".to_owned(),
+        };
+        assert!(!format!("{error} {error:?}").contains("fixture-secret"));
     }
 }

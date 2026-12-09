@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -34,13 +35,13 @@ fn validate_header_token(value: &str) -> Result<(), TokenError> {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct BotToken(Zeroizing<String>);
+pub struct BotToken(Arc<Zeroizing<String>>);
 
 impl BotToken {
     pub fn new(value: impl Into<String>) -> Result<Self, TokenError> {
-        let raw = value.into();
+        let raw = Zeroizing::new(value.into());
         validate_header_token(&raw)?;
-        Ok(Self(Zeroizing::new(raw)))
+        Ok(Self(Arc::new(raw)))
     }
 
     pub fn expose(&self) -> &str {
@@ -61,12 +62,9 @@ pub struct CallbackToken {
 
 impl CallbackToken {
     pub fn restore(value: impl Into<String>, received_at: SystemTime) -> Result<Self, TokenError> {
-        let raw = value.into();
-        validate_header_token(&raw)?;
-        Ok(Self {
-            value: Zeroizing::new(raw),
-            received_at,
-        })
+        let value = Zeroizing::new(value.into());
+        validate_header_token(&value)?;
+        Ok(Self { value, received_at })
     }
 
     pub fn expose(&self) -> &str {

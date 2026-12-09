@@ -3,13 +3,22 @@ use http::{Method, Request};
 use http_body_util::Full;
 use serde_json::json;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WebhookRequestBuilder {
     method: Method,
     uri: String,
     content_type: Option<String>,
     headers: Vec<(String, String)>,
     body: Bytes,
+}
+
+impl std::fmt::Debug for WebhookRequestBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookRequestBuilder")
+            .field("method", &self.method)
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl WebhookRequestBuilder {
@@ -57,6 +66,8 @@ impl WebhookRequestBuilder {
             builder = builder.header("content-type", ct);
         }
         for (name, value) in self.headers {
+            let mut value = http::HeaderValue::try_from(value).expect("valid fixture header value");
+            value.set_sensitive(true);
             builder = builder.header(name, value);
         }
         builder

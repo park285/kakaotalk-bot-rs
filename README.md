@@ -102,4 +102,4 @@ bash scripts/ci/verify-tools.sh scan
 
 ## 라이선스
 
-Apache-2.0 ([LICENSE](LICENSE), [kakaotalk-bot/LICENSE](kakaotalk-bot/LICENSE), [kakaotalk-bot-runtime/LICENSE](kakaotalk-bot-runtime/LICENSE), [kakaotalk-bot-framework/LICENSE](kakaotalk-bot-framework/LICENSE), [kakaotalk-bot-macros/LICENSE](kakaotalk-bot-macros/LICENSE), [kakaotalk-bot-test/LICENSE](kakaotalk-bot-test/LICENSE)).
+Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE), [kakaotalk-bot/LICENSE](kakaotalk-bot/LICENSE), [kakaotalk-bot-runtime/LICENSE](kakaotalk-bot-runtime/LICENSE), [kakaotalk-bot-framework/LICENSE](kakaotalk-bot-framework/LICENSE), [kakaotalk-bot-macros/LICENSE](kakaotalk-bot-macros/LICENSE), [kakaotalk-bot-test/LICENSE](kakaotalk-bot-test/LICENSE)).

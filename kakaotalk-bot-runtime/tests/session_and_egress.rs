@@ -253,4 +253,17 @@ mod session_and_egress {
         assert!(!debug_text.contains("sess-hidden"));
         assert!(debug_text.contains("[REDACTED]"));
     }
+
+    #[test]
+    fn missing_sequence_cannot_be_checkpointed_over() {
+        let mut tracker = SequenceTracker::new(4, 6);
+        tracker.register(7);
+        tracker.register(9);
+        assert_eq!(tracker.mark_admitted(4, 7), Some(7));
+        assert_eq!(tracker.mark_admitted(4, 9), None);
+        assert_eq!(tracker.committed_sequence(), 7);
+        tracker.on_resumed();
+        tracker.register(8);
+        assert_eq!(tracker.mark_admitted(4, 8), Some(8));
+    }
 }

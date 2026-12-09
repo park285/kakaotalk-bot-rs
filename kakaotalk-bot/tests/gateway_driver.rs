@@ -1,4 +1,5 @@
-#[cfg(all(test, feature = "gateway"))]
+#[cfg(feature = "gateway")]
+#[cfg(test)]
 mod gateway_driver {
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -131,6 +132,7 @@ mod gateway_driver {
         .await;
         let auth = recv_json(ws).await;
         assert_eq!(auth["op"], 6);
+        assert_eq!(recv_json(ws).await["op"], 1);
         send_text(ws, json!({"op": 11}).to_string()).await;
         auth
     }
@@ -166,10 +168,12 @@ mod gateway_driver {
         .await;
 
         let token = BotToken::new("unique-guard-token").expect("token");
-        let url = format!("ws://{addr}");
+        let url = format!("ws://{addr}/fixture-secret");
+        assert!(!format!("{:?}", GatewayConfig::new().with_url(&url)).contains("fixture-secret"));
         let gw1 = Gateway::connect(token.clone(), GatewayConfig::new().with_url(url.clone()))
             .await
             .expect("first connects");
+        assert!(!format!("{gw1:?}").contains("fixture-secret"));
         let dup = Gateway::connect(token.clone(), GatewayConfig::new().with_url(url.clone()))
             .await
             .expect_err("duplicate rejected");
@@ -270,6 +274,7 @@ mod gateway_driver {
 
     async fn serve_silent_third(mut ws: ServerWs, auth: &Value) {
         assert_eq!(auth["op"], 6);
+        assert_eq!(recv_json(&mut ws).await["op"], 1);
         send_text(&mut ws, json!({"op": 11}).to_string()).await;
         close_with(&mut ws, CLOSE_AUTH_FAILED, "done").await;
     }
@@ -331,5 +336,69 @@ mod gateway_driver {
         let reopened = Gateway::connect(token, GatewayConfig::new().with_url(url)).await;
         assert!(!matches!(reopened, Err(GatewayError::AlreadyConnected)));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn upgrade_has_a_deadline_before_hello() {
+        use kakaotalk_bot::gateway::HANDSHAKE_TIMEOUT;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("ws://{}", listener.local_addr().expect("address"));
+        let task = tokio::spawn(Gateway::connect(
+            BotToken::new("upgrade-deadline").expect("token"),
+            GatewayConfig::new().with_url(url),
+        ));
+        let (_connection, _) = listener.accept().await.expect("connected");
+        tokio::time::pause();
+        let result = tokio::time::timeout(HANDSHAKE_TIMEOUT * 2, task).await;
+        assert!(matches!(result, Ok(Ok(Err(GatewayError::Connect { .. })))));
+    }
+
+    async fn serve_unexpected_handshake(_: usize, mut ws: ServerWs) {
+        for _ in 0..9 {
+            send_text(&mut ws, r#"{"op":99}"#.to_owned()).await;
+        }
+        send_text(
+            &mut ws,
+            r#"{"op":10,"d":{"heartbeat_interval":1000}}"#.to_owned(),
+        )
+        .await;
+        let _ = ws.next().await;
+        let _ = ws
+            .send(Message::text(
+                r#"{"op":3,"d":{"session_id":"s","bot":{"id":"1"}}}"#,
+            ))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn initial_handshake_bounds_deferred_signals() {
+        let (addr, server) = spawn_ws_server(serve_unexpected_handshake).await;
+        let result = Gateway::connect(
+            BotToken::new("pending-frames").expect("token"),
+            GatewayConfig::new().with_url(format!("ws://{addr}")),
+        )
+        .await;
+        server.abort();
+        assert!(matches!(result, Err(GatewayError::HandshakeClosed { .. })));
+    }
+
+    #[tokio::test]
+    async fn ambiguous_gateway_urls_fail_during_configuration() {
+        for value in [
+            "ws://user@127.0.0.1:0/gateway",
+            "ws://127.0.0.1:0/gateway#fragment",
+            r"ws://127.0.0.1:0/a\b",
+            "https://127.0.0.1:0/gateway",
+        ] {
+            let result = Gateway::connect(
+                BotToken::new("url-validation").expect("token"),
+                GatewayConfig::new().with_url(value),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(GatewayError::Connect { detail }) if detail == "invalid gateway URL")
+            );
+        }
     }
 }

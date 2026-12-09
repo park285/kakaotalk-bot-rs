@@ -18,8 +18,8 @@ path = "src/lib.rs"
 [features]
 default = ["client", "webhook", "gateway", "rustls"]
 client = ["dep:reqwest"]
-webhook = ["dep:http-body", "dep:http-body-util", "dep:subtle", "dep:tokio", "tokio?/time"]
-gateway = ["dep:tokio", "tokio?/macros", "tokio?/rt", "tokio?/net", "tokio?/time", "dep:tokio-tungstenite", "dep:futures-util"]
+webhook = ["dep:rustls", "dep:http-body", "dep:http-body-util", "dep:subtle", "dep:tokio", "tokio?/time"]
+gateway = ["dep:rustls", "dep:subtle", "dep:tokio", "tokio?/macros", "tokio?/rt", "tokio?/net", "tokio?/time", "dep:tokio-tungstenite", "dep:futures-util"]
 rustls = [
     "reqwest?/rustls",
     "tokio-tungstenite?/rustls-tls-native-roots",

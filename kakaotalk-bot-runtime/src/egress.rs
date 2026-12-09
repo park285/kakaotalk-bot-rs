@@ -132,7 +132,7 @@ pub enum DeliveryOutcome {
 
 impl DeliveryOutcome {
     pub const fn from_receipt(receipt: SendReceipt) -> Self {
-        if receipt.failed == 0 {
+        if receipt.is_complete() {
             Self::AllSent(receipt)
         } else if receipt.sent == 0 {
             Self::AllFailed(receipt)

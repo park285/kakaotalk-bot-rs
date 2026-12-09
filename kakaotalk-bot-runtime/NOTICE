@@ -1,0 +1,22 @@
+kakaotalk-bot-rs
+Copyright 2026 park285
+
+This product includes software developed by MedeiaBeliar
+(https://github.com/MedeiaBeliar/kakaotalk-bot-rs, commit 5d7afc0eda4f3bbee2b1af02e52e369ad6a2e57f),
+licensed under the Apache License, Version 2.0. Files incorporated from that commit were
+subsequently modified by park285; the modifications are recorded in CHANGELOG.md and the Git history.
+
+The NOTICE file distributed with MedeiaBeliar/kakaotalk-bot-rs reads:
+
+  kakaotalk-bot-rs
+  Copyright 2026 MedeiaBeliar
+
+  This product is an independent fork and derivative work based on:
+    park285/kakaotalk-bot-rs (https://github.com/park285/kakaotalk-bot-rs)
+    Licensed under the Apache License, Version 2.0.
+
+  Summary of modifications from upstream (commit 0ab9b92):
+  - Official Kakao Bot API contract compliance and local validation (`SkillResponse::validate`, `SkillResponse::validate_for_chatroom`, ItemCard carousel consistency, `SendReceipt` checked-sum validation, empty `callbackToken` normalization, immediate `RESUME` on close 1001, rejecting pre-READY `DISPATCH`).
+  - Security and DoS hardening: unified webhook deadline across body read and admission, bounded sequential webhook FIFO queue, bounded WebSocket frame/message size (1 MiB) and upgrade/handshake/write timeouts, SHA-256 constant-time header/token comparison, log/Debug/Display redaction of remote error bodies and params, `Arc<Zeroizing<String>>` token sharing and zeroizing auth headers, strict HTTP/WS URL validation.
+  - Runtime and framework reliability/performance: bounded worker ACK channel, cancellation-aware startup/shutdown, full middleware+handler timeout budget, `MemoryDialogueStore::bounded`, single-pass gateway frame decoding, `TCP_NODELAY`, and `connect_timeout`.
+  - Updated yanked `serde`, `serde_core`, and `serde_derive` from 1.0.229 to 1.0.230.

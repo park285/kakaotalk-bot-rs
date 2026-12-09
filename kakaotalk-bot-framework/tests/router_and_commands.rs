@@ -223,4 +223,28 @@ mod router_and_commands {
         dlg_a.clear().await.expect("clear");
         assert!(store.is_empty());
     }
+
+    #[tokio::test]
+    async fn bounded_dialogue_store_preserves_existing_scopes() {
+        let store = MemoryDialogueStore::bounded(1);
+        let scope = DialogueScope {
+            bot_instance: None,
+            group_key: None,
+            user_key: None,
+        };
+        let first = Dialogue::new(&store, scope.clone());
+        let second = Dialogue::new(
+            &store,
+            DialogueScope {
+                user_key: Some("u".to_owned()),
+                ..scope
+            },
+        );
+        first.set(&1).await.expect("first");
+        assert!(second.set(&2).await.is_err());
+        first.set(&3).await.expect("replace");
+        assert_eq!(first.get::<i32>().await.expect("get"), Some(3));
+        first.clear().await.expect("clear");
+        second.set(&2).await.expect("reclaim");
+    }
 }

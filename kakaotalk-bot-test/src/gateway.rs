@@ -64,7 +64,7 @@ impl TestGatewayConn {
     }
 
     pub async fn send_message_dispatch(&mut self, seq: u64, group_key: &str, content: &str) {
-        let id = 10_000_i64 + i64::try_from(seq).expect("seq fits i64");
+        let id = seq.wrapping_add(10_000).cast_signed();
         self.send_json(&json!({
             "op": 0,
             "s": seq,

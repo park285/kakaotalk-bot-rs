@@ -211,6 +211,11 @@ impl SequenceTracker {
         self.slots.insert(sequence, true);
         let mut advanced = None;
         while let Some((&first_seq, &done)) = self.slots.first_key_value() {
+            if self.committed.checked_add(1) != Some(first_seq) {
+                self.blocked_at = self.committed.checked_add(1);
+                self.slots.clear();
+                break;
+            }
             if !done {
                 break;
             }

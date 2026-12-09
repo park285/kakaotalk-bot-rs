@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kakaotalk_bot::event::{Dispatch, parse_dispatch};
+use kakaotalk_bot::event::parse_dispatch_value;
 use kakaotalk_bot_runtime::ingress::{EventEnvelope, IngressSource};
 use serde_json::{Value, json};
 
@@ -10,7 +10,7 @@ pub fn default_test_epoch() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(DEFAULT_TEST_EPOCH_SECS)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EventBuilder {
     sequence: Option<u64>,
     source: IngressSource,
@@ -22,6 +22,16 @@ pub struct EventBuilder {
     timestamp: String,
     is_channel_chatroom: bool,
     message_id: i64,
+}
+
+impl std::fmt::Debug for EventBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventBuilder")
+            .field("source", &self.source)
+            .field("sequence", &self.sequence)
+            .field("session_generation", &self.session_generation)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for EventBuilder {
@@ -160,9 +170,8 @@ impl EventBuilder {
         if let Some(seq) = self.sequence {
             obj.insert("s".to_owned(), Value::from(seq));
         }
-        let raw = Value::Object(obj).to_string();
-        let dispatch: Dispatch =
-            parse_dispatch(raw.as_bytes(), self.received_at).expect("valid fixture dispatch");
+        let dispatch = parse_dispatch_value(Value::Object(obj), self.received_at)
+            .expect("valid fixture dispatch");
         let mut envelope = EventEnvelope::new(dispatch, self.source, self.received_at);
         envelope.bot_instance.clone_from(&self.bot_instance);
         envelope.session_id.clone_from(&self.session_id);

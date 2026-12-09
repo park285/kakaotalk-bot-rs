@@ -175,9 +175,14 @@ where
     }
 
     pub fn build(self) -> BuildResult<S, St, H> {
-        if self.queue_capacity == 0 {
+        if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&self.queue_capacity) {
             return Err(RuntimeError::InvalidConfig {
-                detail: "queue_capacity must be greater than 0".to_owned(),
+                detail: "queue_capacity exceeds channel bounds".to_owned(),
+            });
+        }
+        if Instant::now().checked_add(self.admit_timeout).is_none() {
+            return Err(RuntimeError::InvalidConfig {
+                detail: "admit_timeout exceeds timer range".to_owned(),
             });
         }
         if self.admit_timeout.is_zero() {
@@ -241,13 +246,20 @@ where
     where
         F: Future<Output = ()>,
     {
-        let (mut gateway, mut tracker) = connect_gateway(
+        tokio::pin!(shutdown);
+        let connect = Box::pin(connect_gateway(
             self.token,
             self.gateway_config,
             self.session_store.as_ref(),
             self.hook.as_ref(),
-        )
-        .await?;
+        ));
+        let (mut gateway, mut tracker) = tokio::select! {
+            result = connect => result?,
+            () = &mut shutdown => {
+                self.hook.on_signal(LifecycleSignal::ShutdownRequested);
+                return Ok(ShutdownReport { drained_cleanly: true, ..ShutdownReport::default() });
+            }
+        };
 
         let (session_tx, saver, tx, mut ack_rx, stats, worker_handle) = spawn_runtime_tasks(
             self.sink,
@@ -283,10 +295,7 @@ where
             drain_timeout: self.shutdown_drain_timeout,
         };
         let report = drainer.finish(worker_handle, saver, overloaded).await;
-        if let Some(err) = pump_err {
-            return Err(err);
-        }
-        Ok(report)
+        pump_err.map_or(Ok(report), Err)
     }
 }
 
@@ -297,16 +306,20 @@ async fn connect_gateway<St: SessionStore, H: LifecycleHook>(
     hook: &H,
 ) -> Result<(Gateway, SequenceTracker), RuntimeError> {
     let saved = session_store.load().await?;
-    let (gw_config, tracker) = prepare_gateway_session(gateway_config, saved);
+    let (gw_config, generation) = prepare_gateway_session(gateway_config, saved);
     let gw_config = gw_config.with_resume_policy(ResumePolicy::ExplicitCheckpoint);
     let gateway = Gateway::connect(token, gw_config).await?;
     hook.on_signal(LifecycleSignal::Connected);
-    persist_session(
-        session_store,
-        hook,
-        build_session_record(&gateway, &tracker),
-    )
-    .await;
+    let record = gateway.session().map(|session| SessionRecord {
+        generation,
+        session_id: session.session_id,
+        committed_sequence: session.last_sequence,
+    });
+    let tracker = SequenceTracker::new(
+        generation,
+        record.as_ref().map_or(0, |r| r.committed_sequence),
+    );
+    persist_session(session_store, hook, record).await;
     Ok((gateway, tracker))
 }
 
@@ -319,7 +332,7 @@ struct PumpState<'a, H> {
     gateway: &'a mut Gateway,
     tracker: &'a mut SequenceTracker,
     tx: mpsc::Sender<QueuedEnvelope>,
-    ack_rx: &'a mut mpsc::UnboundedReceiver<AckOutcome>,
+    ack_rx: &'a mut mpsc::Receiver<AckOutcome>,
     session_tx: &'a watch::Sender<Option<SessionRecord>>,
     hook: &'a H,
     clock: &'a dyn Clock,
@@ -524,16 +537,15 @@ impl<H: LifecycleHook> PumpState<'_, H> {
 fn prepare_gateway_session(
     config: GatewayConfig,
     saved: Option<SessionRecord>,
-) -> (GatewayConfig, SequenceTracker) {
+) -> (GatewayConfig, u64) {
     match saved {
         Some(record) => {
-            let tracker = SequenceTracker::new(record.generation, record.committed_sequence);
             let updated = config.with_session(SessionState {
                 session_id: record.session_id,
                 last_sequence: record.committed_sequence,
             });
-            (updated, tracker)
+            (updated, record.generation)
         }
-        None => (config, SequenceTracker::new(1, 0)),
+        None => (config, 1),
     }
 }

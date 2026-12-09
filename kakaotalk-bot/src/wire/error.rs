@@ -1,3 +1,5 @@
+use std::fmt;
+
 use http::StatusCode;
 use serde_json::Value;
 use thiserror::Error;
@@ -45,14 +47,24 @@ impl RejectionKind {
             _ => Self::Unclassified,
         }
     }
+
+    pub const fn is_transient(self) -> bool {
+        matches!(self, Self::Internal | Self::QuotaExceeded)
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ErrorExtras {
     pub code: Option<String>,
     pub message: Option<String>,
     pub raw: Value,
+}
+
+impl fmt::Debug for ErrorExtras {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ErrorExtras").finish_non_exhaustive()
+    }
 }
 
 impl ErrorExtras {
@@ -76,8 +88,8 @@ fn extract_extras_code(value: &Value) -> Option<String> {
     value.as_u64().map(|number| number.to_string())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("kakao api rejected request (status {status}, code {code}, kind {kind:?}): {msg}")]
+#[derive(Clone, PartialEq, Eq, Error)]
+#[error("kakao api rejected request (status {status}, code {code}, kind {kind:?})")]
 #[non_exhaustive]
 pub struct RejectedError {
     pub status: StatusCode,
@@ -85,6 +97,12 @@ pub struct RejectedError {
     pub kind: RejectionKind,
     pub msg: String,
     pub extras: Option<ErrorExtras>,
+}
+
+impl fmt::Debug for RejectedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 impl RejectedError {
@@ -102,22 +120,32 @@ impl RejectedError {
             extras,
         }
     }
+
+    pub const fn is_transient(&self) -> bool {
+        self.kind.is_transient()
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum UnknownOutcome {
     #[error("response body exceeded limit of {limit} bytes")]
     BodyTooLarge { limit: usize },
-    #[error("failed to decode HTTP {status} response body: {detail}")]
+    #[error("failed to decode HTTP {status} response body")]
     InvalidBody { status: StatusCode, detail: String },
-    #[error("HTTP {status} response did not contain a Kakao error code: {body_preview}")]
+    #[error("HTTP {status} response did not contain a Kakao error code")]
     UnexpectedResponse {
         status: StatusCode,
         body_preview: String,
     },
-    #[error("transport failure after connection attempt: {detail}")]
+    #[error("transport failure after connection attempt")]
     Transport { detail: String },
+}
+
+impl fmt::Debug for UnknownOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -128,10 +156,10 @@ pub enum DecodeError {
     OutcomeUnknown(#[from] UnknownOutcome),
 }
 
-#[derive(Debug, Error)]
+#[derive(Error)]
 #[non_exhaustive]
 pub enum WireBuildError {
-    #[error("invalid base URL: {0}")]
+    #[error("invalid base URL")]
     InvalidBaseUrl(String),
     #[error("failed to serialize request body: {0}")]
     Serialize(#[from] serde_json::Error),
@@ -139,6 +167,12 @@ pub enum WireBuildError {
     Http(#[from] http::Error),
     #[error("invalid HTTP header value: {0}")]
     HeaderValue(#[from] http::header::InvalidHeaderValue),
+}
+
+impl fmt::Debug for WireBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
 }
 
 pub fn preview_body(body: &[u8]) -> String {

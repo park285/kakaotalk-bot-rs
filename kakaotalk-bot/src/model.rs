@@ -3,6 +3,7 @@ mod component;
 pub mod limits;
 mod message;
 mod tokens;
+mod validation;
 
 pub use command::{CommandList, Guide, UtteranceRequest, UtteranceResponse, UtteranceType};
 pub use component::{
@@ -18,3 +19,4 @@ pub use message::{
 pub use tokens::{
     BotGroupKey, BotToken, BotUserKey, CALLBACK_TOKEN_TTL, CallbackToken, KeyError, TokenError,
 };
+pub use validation::ValidationError;

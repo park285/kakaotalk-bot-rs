@@ -1,4 +1,5 @@
-#[cfg(all(test, feature = "gateway"))]
+#[cfg(feature = "gateway")]
+#[cfg(test)]
 mod runtime_gateway_tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -312,5 +313,83 @@ mod runtime_gateway_tests {
             Err(kakaotalk_bot_runtime::runtime::RuntimeError::WorkerPanicked)
         ));
         server_task.abort();
+    }
+
+    #[test]
+    fn oversized_queue_is_a_build_error() {
+        let result = BotRuntime::builder(
+            BotToken::new("queue-limit").expect("token"),
+            GateSink::new(),
+        )
+        .queue_capacity(usize::MAX)
+        .build();
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn shutdown_interrupts_initial_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = format!("ws://{}", listener.local_addr().expect("address"));
+        let runtime = BotRuntime::builder(
+            BotToken::new("startup-stop").expect("token"),
+            GateSink::new(),
+        )
+        .gateway_config(GatewayConfig::new().with_url(url))
+        .build()
+        .expect("runtime");
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let task = tokio::spawn(runtime.run_until(wait_oneshot(shutdown_rx)));
+        let (_stream, _) = listener.accept().await.expect("connect");
+        shutdown_tx.send(()).expect("shutdown");
+        tokio::time::pause();
+        let report = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("shutdown deadline")
+            .expect("task")
+            .expect("shutdown");
+        assert!(report.drained_cleanly);
+        assert_eq!(report.admitted, 0);
+    }
+
+    async fn wait_until_saved(store: &MemorySessionStore) {
+        while store.snapshot().is_none() {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn configured_resume_point_is_persisted_when_store_is_empty() {
+        let (addr, server) = spawn_ws_server(|mut ws| async move {
+            send_text(
+                &mut ws,
+                json!({"op":10,"d":{"heartbeat_interval":10_000}}).to_string(),
+            )
+            .await;
+            let _ = ws.next().await;
+            let _ = ws.next().await;
+        })
+        .await;
+        let config = GatewayConfig::new()
+            .with_url(format!("ws://{addr}"))
+            .with_session(kakaotalk_bot::gateway::SessionState {
+                session_id: "saved".to_owned(),
+                last_sequence: 7,
+            });
+        let store = Arc::new(MemorySessionStore::new());
+        let runtime = BotRuntime::builder(
+            BotToken::new("initial-checkpoint").expect("token"),
+            GateSink::new(),
+        )
+        .gateway_config(config)
+        .session_store(Arc::clone(&store))
+        .build()
+        .expect("runtime");
+        let wait_for_save = wait_until_saved(&store);
+        let _ = tokio::time::timeout(Duration::from_secs(2), runtime.run_until(wait_for_save))
+            .await
+            .expect("progress")
+            .expect("shutdown");
+        assert_eq!(store.snapshot().expect("saved").committed_sequence, 7);
+        server.abort();
     }
 }

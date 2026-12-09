@@ -72,10 +72,10 @@ pub fn decode_error_response_with_limit(
             body_preview: preview_body(body),
         });
     };
-    let msg = map
-        .get("msg")
-        .and_then(Value::as_str)
-        .map_or_default(str::to_owned);
+    let msg = match map.remove("msg") {
+        Some(Value::String(msg)) => msg,
+        _ => String::new(),
+    };
     let extras = map
         .remove("extras")
         .filter(|value| !value.is_null())
@@ -115,7 +115,15 @@ pub fn decode_send_response_with_limit(
     body: &[u8],
     limit: usize,
 ) -> Result<SendReceipt, DecodeError> {
-    decode_ok_json(status, body, limit)
+    let receipt: SendReceipt = decode_ok_json(status, body, limit)?;
+    if receipt.sent.checked_add(receipt.failed) != Some(receipt.total) {
+        return Err(UnknownOutcome::InvalidBody {
+            status,
+            detail: "inconsistent send counts".to_owned(),
+        }
+        .into());
+    }
+    Ok(receipt)
 }
 
 pub fn decode_commands_response(

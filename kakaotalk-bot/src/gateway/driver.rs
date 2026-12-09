@@ -10,6 +10,7 @@ use tokio::time::{Instant, Sleep};
 #[cfg(not(feature = "rustls"))]
 use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 #[cfg(feature = "rustls")]
 use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -17,8 +18,13 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::model::BotToken;
 
 use super::guard::TokenLease;
-use super::machine::{Action, GatewayError, ResumePolicy, Signal, StateMachine};
-use super::protocol::{DEFAULT_GATEWAY_URL, SessionState};
+use super::machine::{Action, GatewayError, HANDSHAKE_TIMEOUT, ResumePolicy, Signal, StateMachine};
+use super::protocol::{
+    CLOSE_AUTH_FAILED, CLOSE_INVALID_PAYLOAD, CLOSE_REPLACED, DEFAULT_GATEWAY_URL, SessionState,
+};
+
+pub const DEFAULT_MAX_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_HANDSHAKE_SIGNALS: usize = 8;
 
 type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 type ConnectFuture = Pin<Box<dyn Future<Output = Result<WsStream, GatewayError>> + Send>>;
@@ -27,6 +33,7 @@ pub struct GatewayConfig {
     url: String,
     session: Option<SessionState>,
     resume_policy: ResumePolicy,
+    max_frame_bytes: usize,
     #[cfg(feature = "rustls")]
     connector: Option<Connector>,
 }
@@ -43,6 +50,7 @@ impl GatewayConfig {
             url: DEFAULT_GATEWAY_URL.to_owned(),
             session: None,
             resume_policy: ResumePolicy::ReceivedSequence,
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             #[cfg(feature = "rustls")]
             connector: None,
         }
@@ -66,6 +74,12 @@ impl GatewayConfig {
         self
     }
 
+    #[must_use]
+    pub const fn with_max_frame_bytes(mut self, limit: usize) -> Self {
+        self.max_frame_bytes = limit;
+        self
+    }
+
     #[cfg(feature = "rustls")]
     #[must_use]
     pub fn with_connector(mut self, connector: Connector) -> Self {
@@ -77,9 +91,7 @@ impl GatewayConfig {
 impl fmt::Debug for GatewayConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut debug = formatter.debug_struct("GatewayConfig");
-        debug
-            .field("url", &self.url)
-            .field("session", &self.session);
+        debug.field("session", &self.session);
         #[cfg(feature = "rustls")]
         debug.field("has_custom_connector", &self.connector.is_some());
         debug.finish_non_exhaustive()
@@ -88,7 +100,8 @@ impl fmt::Debug for GatewayConfig {
 
 pub struct Gateway {
     lease: Option<TokenLease>,
-    url: String,
+    url: http::Uri,
+    max_frame_bytes: usize,
     #[cfg(feature = "rustls")]
     connector: Option<Connector>,
     machine: StateMachine,
@@ -96,6 +109,7 @@ pub struct Gateway {
     pending_connect: Option<ConnectFuture>,
     pending_writes: VecDeque<Message>,
     needs_flush: bool,
+    write_deadline: Option<Instant>,
     pending_signals: VecDeque<Signal>,
     pending_terminal: Option<GatewayError>,
     heartbeat_sleep: ReusableSleep,
@@ -108,10 +122,9 @@ impl fmt::Debug for Gateway {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Gateway")
-            .field("url", &self.url)
             .field("connected", &self.ws.is_some())
             .field("reconnecting", &self.pending_connect.is_some())
-            .field("session", &self.machine.session())
+            .field("session", &self.machine.session_id().map(|_| "[REDACTED]"))
             .field("terminated", &self.terminated)
             .finish_non_exhaustive()
     }
@@ -120,16 +133,18 @@ impl fmt::Debug for Gateway {
 impl Gateway {
     pub async fn connect(token: BotToken, config: GatewayConfig) -> Result<Self, GatewayError> {
         let lease = TokenLease::acquire(&token)?;
+        let url = parse_gateway_url(&config.url)?;
         #[cfg(feature = "rustls")]
-        let connector = resolve_connector(&config.url, config.connector)?;
+        let connector = resolve_connector(&url, config.connector)?;
         #[cfg(feature = "rustls")]
-        let ws = open_socket(config.url.clone(), connector.clone()).await?;
+        let ws = open_socket(url.clone(), config.max_frame_bytes, connector.clone()).await?;
         #[cfg(not(feature = "rustls"))]
-        let ws = open_socket(config.url.clone()).await?;
+        let ws = open_socket(url.clone(), config.max_frame_bytes).await?;
         let machine = StateMachine::with_resume_policy(token, config.session, config.resume_policy);
         let mut gateway = Self {
             lease: Some(lease),
-            url: config.url,
+            url,
+            max_frame_bytes: config.max_frame_bytes,
             #[cfg(feature = "rustls")]
             connector,
             machine,
@@ -137,6 +152,7 @@ impl Gateway {
             pending_connect: None,
             pending_writes: VecDeque::new(),
             needs_flush: false,
+            write_deadline: None,
             pending_signals: VecDeque::new(),
             pending_terminal: None,
             heartbeat_sleep: ReusableSleep::new(),
@@ -146,7 +162,12 @@ impl Gateway {
         };
         let connected_actions = gateway.machine.on_connected();
         gateway.apply_actions(connected_actions);
-        gateway.complete_initial_handshake().await?;
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, gateway.complete_initial_handshake())
+            .await
+            .map_err(|_| GatewayError::HandshakeClosed {
+                code: None,
+                reason: "gateway handshake timed out".to_owned(),
+            })??;
         Ok(gateway)
     }
 
@@ -188,6 +209,12 @@ impl Gateway {
             self.flush_writes().await?;
             let item = self.next_handshake_frame().await?;
             self.handle_initial_frame(item)?;
+            if self.pending_signals.len() > MAX_HANDSHAKE_SIGNALS {
+                return Err(GatewayError::HandshakeClosed {
+                    code: None,
+                    reason: "too many unexpected handshake frames".to_owned(),
+                });
+            }
         }
         self.flush_writes().await
     }
@@ -262,7 +289,7 @@ impl Gateway {
             return;
         };
         let event = tokio::select! {
-            result = flush_ws_writes(ws, &mut self.pending_writes, &mut self.needs_flush) => {
+            result = write_with_deadline(&mut self.write_deadline, flush_ws_writes(ws, &mut self.pending_writes, &mut self.needs_flush)) => {
                 ConnectedEvent::Flushed(result)
             }
             () = self.heartbeat_sleep.wait() => ConnectedEvent::HeartbeatTick,
@@ -330,14 +357,15 @@ impl Gateway {
 
     fn start_connect_future(&self) -> ConnectFuture {
         let url = self.url.clone();
+        let max_frame_bytes = self.max_frame_bytes;
         #[cfg(feature = "rustls")]
         {
             let connector = self.connector.clone();
-            Box::pin(open_socket(url, connector))
+            Box::pin(open_socket(url, max_frame_bytes, connector))
         }
         #[cfg(not(feature = "rustls"))]
         {
-            Box::pin(open_socket(url))
+            Box::pin(open_socket(url, max_frame_bytes))
         }
     }
 
@@ -367,6 +395,7 @@ impl Gateway {
         self.ws = None;
         self.pending_writes.clear();
         self.needs_flush = false;
+        self.write_deadline = None;
         let actions = self.machine.on_disconnected(code, reason);
         self.apply_actions(actions);
     }
@@ -384,7 +413,11 @@ impl Gateway {
                 self.needs_flush = true;
             }
             Action::ScheduleHeartbeat(delay) => {
-                self.heartbeat_sleep.schedule(Instant::now() + delay);
+                self.heartbeat_sleep.schedule(
+                    Instant::now()
+                        .checked_add(delay)
+                        .unwrap_or_else(Instant::now),
+                );
             }
             Action::CancelHeartbeat => self.heartbeat_sleep.disarm(),
             Action::ScheduleHandshakeTimeout(delay) => {
@@ -473,6 +506,21 @@ impl ReusableSleep {
     }
 }
 
+async fn write_with_deadline<F>(
+    deadline: &mut Option<Instant>,
+    write: F,
+) -> Result<(), GatewayError>
+where
+    F: Future<Output = Result<(), GatewayError>>,
+{
+    let end = *deadline.get_or_insert_with(|| Instant::now() + HANDSHAKE_TIMEOUT);
+    let result = tokio::time::timeout_at(end, write).await;
+    *deadline = None;
+    result.map_err(|_| GatewayError::Connect {
+        detail: "gateway write timed out".to_owned(),
+    })?
+}
+
 async fn flush_ws_writes(
     ws: &mut WsStream,
     pending_writes: &mut VecDeque<Message>,
@@ -519,41 +567,85 @@ fn extract_close(
 
 const fn handshake_close_error(code: Option<u16>, reason: String) -> GatewayError {
     match code {
-        Some(4001) => GatewayError::AuthFailed { reason },
-        Some(4003) => GatewayError::InvalidPayload { reason },
-        Some(4004) => GatewayError::SessionReplaced { reason },
+        Some(CLOSE_AUTH_FAILED) => GatewayError::AuthFailed { reason },
+        Some(CLOSE_INVALID_PAYLOAD) => GatewayError::InvalidPayload { reason },
+        Some(CLOSE_REPLACED) => GatewayError::SessionReplaced { reason },
         _ => GatewayError::HandshakeClosed { code, reason },
     }
 }
 
+fn parse_gateway_url(url: &str) -> Result<http::Uri, GatewayError> {
+    let invalid = || GatewayError::Connect {
+        detail: "invalid gateway URL".to_owned(),
+    };
+    let uri = url.parse::<http::Uri>().map_err(|_| invalid())?;
+    let ws_scheme = uri.scheme_str().is_some_and(|scheme| {
+        scheme.eq_ignore_ascii_case("ws") || scheme.eq_ignore_ascii_case("wss")
+    });
+    let has_host = uri
+        .authority()
+        .is_some_and(|a| !a.host().is_empty() && !a.as_str().contains('@'));
+    if !ws_scheme || !has_host || url.contains(['#', '\\']) {
+        return Err(invalid());
+    }
+    Ok(uri)
+}
+
+fn build_ws_config(max_frame_bytes: usize) -> WebSocketConfig {
+    let limit = max_frame_bytes.max(1);
+    WebSocketConfig::default()
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit))
+}
+
 #[cfg(feature = "rustls")]
-async fn open_socket(url: String, connector: Option<Connector>) -> Result<WsStream, GatewayError> {
-    let (stream, _) = connect_async_tls_with_config(url, None, false, connector)
-        .await
-        .map_err(|err| GatewayError::Connect {
-            detail: err.to_string(),
-        })?;
-    Ok(stream)
+async fn open_socket(
+    url: http::Uri,
+    max_frame_bytes: usize,
+    connector: Option<Connector>,
+) -> Result<WsStream, GatewayError> {
+    let ws_config = build_ws_config(max_frame_bytes);
+    finish_upgrade(connect_async_tls_with_config(
+        url,
+        Some(ws_config),
+        true,
+        connector,
+    ))
+    .await
 }
 
 #[cfg(not(feature = "rustls"))]
-async fn open_socket(url: String) -> Result<WsStream, GatewayError> {
-    let (stream, _) = connect_async_with_config(url, None, false)
+async fn open_socket(url: http::Uri, max_frame_bytes: usize) -> Result<WsStream, GatewayError> {
+    let ws_config = build_ws_config(max_frame_bytes);
+    finish_upgrade(connect_async_with_config(url, Some(ws_config), true)).await
+}
+
+async fn finish_upgrade<F>(connect: F) -> Result<WsStream, GatewayError>
+where
+    F: Future<
+        Output = tokio_tungstenite::tungstenite::Result<(
+            WsStream,
+            tokio_tungstenite::tungstenite::handshake::client::Response,
+        )>,
+    >,
+{
+    let (stream, _) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connect)
         .await
-        .map_err(|err| GatewayError::Connect {
-            detail: err.to_string(),
-        })?;
+        .map_err(|_| GatewayError::Connect {
+            detail: "gateway connection timed out".to_owned(),
+        })?
+        .map_err(|err| ws_connect_error(&err))?;
     Ok(stream)
 }
 
 #[cfg(feature = "rustls")]
 fn resolve_connector(
-    url: &str,
+    url: &http::Uri,
     custom: Option<Connector>,
 ) -> Result<Option<Connector>, GatewayError> {
     let is_wss = url
-        .get(..6)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wss://"));
+        .scheme_str()
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("wss"));
     if custom.is_some() || !is_wss {
         return Ok(custom);
     }
@@ -576,4 +668,36 @@ fn build_rustls_client_config() -> Result<rustls::ClientConfig, GatewayError> {
             detail: err.to_string(),
         })?;
     Ok(builder.with_no_client_auth())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_write_polls_share_the_original_deadline() {
+        let mut deadline = None;
+        let start = Instant::now();
+        let pending = std::future::pending::<Result<(), GatewayError>>;
+        assert!(
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT / 2,
+                write_with_deadline(&mut deadline, pending())
+            )
+            .await
+            .is_err()
+        );
+        let result = tokio::time::timeout(
+            HANDSHAKE_TIMEOUT * 2,
+            write_with_deadline(&mut deadline, pending()),
+        )
+        .await;
+        assert!(matches!(result, Ok(Err(GatewayError::Connect { .. }))));
+        assert_eq!(start.elapsed(), HANDSHAKE_TIMEOUT);
+        let mut fresh = None;
+        write_with_deadline(&mut fresh, std::future::ready(Ok(())))
+            .await
+            .expect("flushed");
+        assert!(fresh.is_none());
+    }
 }
