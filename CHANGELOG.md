@@ -2,6 +2,8 @@
 
 ## 미출시
 
+- 호환 범위 의존성 갱신: `hyper-util` 0.1.22, `rand` 0.10.5, `cpufeatures` 0.3.2, `cc` 1.14 등(`Cargo.lock`만 변경).
+
 ## v0.1.3 - 2026-12-10
 
 - [MedeiaBeliar/kakaotalk-bot-rs](https://github.com/MedeiaBeliar/kakaotalk-bot-rs) `5d7afc0`의 감사 수정 반영(Apache-2.0, [NOTICE](NOTICE)): 웹훅 1초 통합 마감과 순차 웹훅 유한 FIFO, 게이트웨이 시퀀스 갭·재개 확인·`READY` 이전 `DISPATCH` 차단, 첫 체크포인트 초기화, REST·이벤트·종료 사유의 `Debug`/`Display` 마스킹, WebSocket 업그레이드·핸드셰이크·쓰기 시간 제한과 1 MiB 프레임 상한, SHA-256 고정 폭 상수 시간 비교, `SendReceipt` 총계 검증, `SkillResponse::validate`, 유한 ACK 채널, `MemoryDialogueStore::bounded`, 빈 `callbackToken` 정규화.
