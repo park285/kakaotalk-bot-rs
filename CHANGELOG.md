@@ -2,6 +2,7 @@
 
 ## 미출시
 
+- `rustls` 0.23.49로 갱신: 0.23.45부터 TLS 1.3 서버가 HelloRetryRequest 뒤 `pre_shared_key`가 빠진 두 번째 ClientHello를 거부하던 회귀(rustls/rustls#3520) 수정판. 이 판부터 TLS 1.3 클라이언트 키 공유는 `X25519MLKEM768`·`SECP384R1`, 서버는 클라이언트가 지원하는 가장 안전한 그룹을 고름(`Cargo.lock`, 작업공간 `Cargo.toml` 하한 변경).
 - 호환 범위 의존성 갱신: `hyper-util` 0.1.22, `rand` 0.10.5, `cpufeatures` 0.3.2, `cc` 1.14 등(`Cargo.lock`만 변경).
 
 ## v0.1.3 - 2026-12-10
