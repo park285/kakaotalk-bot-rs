@@ -1,0 +1,108 @@
+use super::*;
+
+fn event(content: &str) -> EventEnvelope {
+    let now = std::time::SystemTime::now();
+    let raw = serde_json::json!({
+        "op": 0, "s": 1, "t": "MESSAGE_CREATE",
+        "d": {
+            "id": 77, "content": content, "timestamp": "2026-12-09T00:00:00Z",
+            "isChannelChatroom": false, "botGroupKey": "room", "botUserKey": "user",
+            "callbackToken": "token"
+        }
+    })
+    .to_string();
+    let dispatch = kakaotalk_bot::event::parse_dispatch(raw.as_bytes(), now).expect("dispatch");
+    EventEnvelope::new(dispatch, IngressSource::Gateway, now)
+}
+
+fn dispatcher(policy: DispatchPolicy) -> Dispatcher<()> {
+    Dispatcher::new(
+        Router::new().on_message(|_ctx: Context| std::future::pending::<()>()),
+        Arc::new(()),
+        Sender::from_mock(kakaotalk_bot_runtime::egress::MockSender::new()),
+    )
+    .with_policy(policy)
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_cannot_leave_a_room_created_by_a_preaccepted_admission() {
+    let dispatcher = dispatcher(DispatchPolicy::default());
+    let active = dispatcher.tracker.enter().expect("open tracker");
+    assert!(!dispatcher.shutdown(Duration::ZERO).await);
+    let admitted = dispatcher.submit_per_room(event("hello"), 1, active).await;
+    assert!(matches!(admitted, AdmissionOutcome::Rejected { .. }));
+    assert_eq!(dispatcher.active_room_count().await, 0);
+    assert!(dispatcher.wait_idle(Duration::from_secs(1)).await);
+}
+
+#[tokio::test]
+async fn sequential_admission_reserves_its_semaphore_position_before_spawning() {
+    let dispatcher = dispatcher(DispatchPolicy::Sequential);
+    let mut admission = std::pin::pin!(dispatcher.admit(event("hello")));
+    let polled =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(admission.as_mut().poll(cx))).await;
+    assert!(polled.is_pending());
+    assert_eq!(dispatcher.semaphore.available_permits(), 0);
+}
+
+#[tokio::test]
+async fn sequential_waiters_keep_their_admission_order() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observed = Arc::clone(&seen);
+    let router = Router::new().on_message(move |ctx: Context| {
+        let observed = Arc::clone(&observed);
+        async move {
+            tokio::task::yield_now().await;
+            observed
+                .lock()
+                .expect("seen")
+                .push(ctx.message().expect("message").content.clone());
+        }
+    });
+    let dispatcher = Dispatcher::new(
+        router,
+        Arc::new(()),
+        Sender::from_mock(kakaotalk_bot_runtime::egress::MockSender::new()),
+    )
+    .with_policy(DispatchPolicy::Sequential);
+    let permit = dispatcher.semaphore.acquire().await.expect("permit");
+    let mut first = std::pin::pin!(dispatcher.admit(event("first")));
+    let mut second = std::pin::pin!(dispatcher.admit(event("second")));
+    let polled = std::future::poll_fn(|cx| std::task::Poll::Ready(first.as_mut().poll(cx))).await;
+    assert!(polled.is_pending());
+    let polled = std::future::poll_fn(|cx| std::task::Poll::Ready(second.as_mut().poll(cx))).await;
+    assert!(polled.is_pending());
+    drop(permit);
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first.expect("first"), AdmissionOutcome::Accepted);
+    assert_eq!(second.expect("second"), AdmissionOutcome::Accepted);
+    assert_eq!(*seen.lock().expect("seen"), ["first", "second"]);
+    assert!(dispatcher.wait_idle(Duration::ZERO).await);
+}
+
+#[tokio::test]
+async fn force_shutdown_rejects_preaccepted_work_before_it_can_be_spawned() {
+    let tracker = Arc::new(TaskTracker::new());
+    let active = tracker.enter().expect("open tracker");
+    tracker.close();
+    assert!(tracker.enter().is_none());
+    tracker.abort_all();
+    let started = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&started);
+    let task = tracker.spawn(async move {
+        let _active = active;
+        observed.fetch_add(1, Ordering::SeqCst);
+    });
+    assert!(task.is_none());
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+    assert!(tracker.is_idle());
+}
+
+#[tokio::test]
+async fn force_shutdown_prevents_nested_handler_creation() {
+    let dispatcher = dispatcher(DispatchPolicy::default());
+    dispatcher.tracker.close();
+    dispatcher.tracker.abort_all();
+    assert!(!execute_isolated(&dispatcher.core, event("hello"), &dispatcher.tracker).await);
+    assert!(dispatcher.tracker.is_idle());
+}

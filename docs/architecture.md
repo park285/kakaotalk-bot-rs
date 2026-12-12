@@ -68,7 +68,8 @@
 
 ### 3. 디스패처 격리와 종료 정리
 - `Dispatcher`는 `Sequential`, `PerRoom`(방별 FIFO·방당 큐 상한·전체 활성 방 수 상한·유휴 방 자동 회수), `Concurrent`(전체 동시성 상한) 정책을 제공합니다.
-- `PerRoom`은 개별 이벤트 실행을 자식 태스크 + `ChildAbortGuard`로 격리해 핸들러 패닉 시 방 큐가 마비되지 않고, `Dispatcher::shutdown()` 타임아웃 시 자식 태스크까지 함께 중단됩니다.
+- 개별 이벤트 실행을 자식 태스크와 `DropGuard`로 격리해 핸들러 패닉 시 방 큐가 마비되지 않고, `Dispatcher::shutdown()` 타임아웃 시 자식 태스크까지 함께 중단됩니다.
+- 순차 Gateway 인계는 호출자가 세마포어 대기 순서를 확보하고 완료까지 추적하며, 완료 후 `Accepted`를 반환합니다. `shutdown()`은 신규 인계를 닫고 기존 작업의 drain을 기다립니다. 작업 생성과 취소 핸들 등록은 같은 잠금에서 처리하며, 강제 종료 후에는 중첩 자식을 포함한 새 작업 생성을 거절하고 대기 중인 세마포어도 닫습니다.
 - 핸들러 제한 시간은 `min(handler_timeout, remaining_callback_ttl)`로 제한됩니다.
 
 ### 4. 민감 정보 보호와 안전성

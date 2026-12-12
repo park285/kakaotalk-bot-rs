@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::mem::DropGuard;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -12,11 +13,14 @@ use kakaotalk_bot_runtime::ingress::{
     SinkError,
 };
 use tokio::sync::{Mutex, Notify, Semaphore};
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::context::{Context, EventMeta, PermitSlot};
 use crate::middleware::MiddlewareOutcome;
 use crate::router::Router;
+
+#[cfg(test)]
+mod tests;
 
 pub const DEFAULT_HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_CONCURRENCY: usize = 32;
@@ -78,6 +82,8 @@ pub enum DispatchOutcome {
 struct TrackedHandles {
     handles: Vec<AbortHandle>,
     next_prune_at: usize,
+    aborted: bool,
+    closed: bool,
 }
 
 #[derive(Debug)]
@@ -95,27 +101,59 @@ impl TaskTracker {
             handles: std::sync::Mutex::new(TrackedHandles {
                 handles: Vec::new(),
                 next_prune_at: 32,
+                aborted: false,
+                closed: false,
             }),
         }
     }
 
-    fn enter(self: &Arc<Self>) -> ActiveTaskGuard {
-        self.active_count.fetch_add(1, Ordering::SeqCst);
-        ActiveTaskGuard {
-            tracker: Arc::clone(self),
+    fn enter(self: &Arc<Self>) -> Option<ActiveTaskGuard> {
+        let guard = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.closed {
+            return None;
         }
+        self.active_count.fetch_add(1, Ordering::SeqCst);
+        Some(ActiveTaskGuard {
+            tracker: Arc::clone(self),
+        })
     }
 
-    fn register_handle(&self, handle: AbortHandle) {
+    fn close(&self) {
+        self.handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .closed = true;
+    }
+
+    fn spawn<F>(self: &Arc<Self>, future: F) -> Option<JoinHandle<F::Output>>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
         let mut guard = self
             .handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.aborted {
+            return None;
+        }
         if guard.handles.len() >= guard.next_prune_at {
             guard.handles.retain(|existing| !existing.is_finished());
             guard.next_prune_at = guard.handles.len().saturating_mul(2).max(32);
         }
-        guard.handles.push(handle);
+        self.active_count.fetch_add(1, Ordering::SeqCst);
+        let active = ActiveTaskGuard {
+            tracker: Arc::clone(self),
+        };
+        let handle = tokio::spawn(async move {
+            let _active = active;
+            future.await
+        });
+        guard.handles.push(handle.abort_handle());
+        Some(handle)
     }
 
     fn is_idle(&self) -> bool {
@@ -127,6 +165,7 @@ impl TaskTracker {
             .handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.aborted = true;
         for handle in guard.handles.drain(..) {
             handle.abort();
         }
@@ -398,9 +437,11 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
     }
 
     pub async fn shutdown(&self, timeout: Duration) -> bool {
+        self.tracker.close();
         let drained = self.wait_idle(timeout).await;
         if !drained {
             self.tracker.abort_all();
+            self.semaphore.close();
             self.rooms.lock().await.rooms.clear();
         }
         drained
@@ -410,10 +451,10 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
         &self,
         envelope: EventEnvelope,
         room_queue_capacity: usize,
-        global: bool,
+        active: ActiveTaskGuard,
     ) -> AdmissionOutcome {
         let mut guard = self.rooms.lock().await;
-        let room_key_ref = if global {
+        let room_key_ref = if self.policy == DispatchPolicy::Sequential {
             "__global__"
         } else {
             room_key_str(&envelope)
@@ -438,70 +479,112 @@ impl<S: Send + Sync + 'static> Dispatcher<S> {
         let mut queue = VecDeque::with_capacity(room_queue_capacity.min(8));
         queue.push_back(QueuedEvent { envelope, notifier });
         guard.rooms.insert(Arc::clone(&room_key), queue);
-        drop(guard);
-
-        self.spawn_room_worker(room_key);
+        if !self.spawn_room_worker(Arc::clone(&room_key), active) {
+            guard.rooms.remove(&room_key);
+            return AdmissionOutcome::Rejected {
+                reason: "dispatcher closed".to_owned(),
+            };
+        }
         AdmissionOutcome::Deferred(completion)
     }
 
-    fn spawn_room_worker(&self, room_key: Arc<str>) {
-        let active_guard = self.tracker.enter();
+    fn spawn_room_worker(&self, room_key: Arc<str>, active: ActiveTaskGuard) -> bool {
         let core = Arc::clone(&self.core);
         let rooms = Arc::clone(&self.rooms);
         let semaphore = Arc::clone(&self.semaphore);
-        let handle = tokio::spawn(run_room_loop(RoomWorker {
-            core,
-            rooms,
-            semaphore,
-            room_key,
-            _active: active_guard,
-        }));
-        self.tracker.register_handle(handle.abort_handle());
+        self.tracker
+            .spawn(run_room_loop(RoomWorker {
+                core,
+                rooms,
+                semaphore,
+                room_key,
+                _active: active,
+                tracker: Arc::clone(&self.tracker),
+            }))
+            .is_some()
     }
 
-    fn submit_concurrent(&self, envelope: EventEnvelope) -> AdmissionOutcome {
+    fn submit_concurrent(
+        &self,
+        envelope: EventEnvelope,
+        active: ActiveTaskGuard,
+    ) -> AdmissionOutcome {
         let Ok(permit) = Arc::clone(&self.semaphore).try_acquire_owned() else {
             return AdmissionOutcome::Rejected {
                 reason: "dispatcher concurrency limit reached".to_owned(),
             };
         };
-        let active_guard = self.tracker.enter();
         let core = Arc::clone(&self.core);
+        let tracker = Arc::clone(&self.tracker);
         let (notifier, completion) = Completion::channel();
-        let handle = tokio::spawn(async move {
+        let handle = self.tracker.spawn(async move {
             let _permit = permit;
-            let _active = active_guard;
-            if execute_isolated(&core, envelope).await {
+            let _active = active;
+            if execute_isolated(&core, envelope, &tracker).await {
                 notifier.complete();
             }
         });
-        self.tracker.register_handle(handle.abort_handle());
-        AdmissionOutcome::Deferred(completion)
+        if handle.is_some() {
+            AdmissionOutcome::Deferred(completion)
+        } else {
+            AdmissionOutcome::Rejected {
+                reason: "dispatcher closed".to_owned(),
+            }
+        }
+    }
+
+    async fn submit_sequential(
+        &self,
+        envelope: EventEnvelope,
+        active: ActiveTaskGuard,
+    ) -> Result<AdmissionOutcome, SinkError> {
+        let permit = Arc::clone(&self.semaphore)
+            .acquire_owned()
+            .await
+            .map_err(|_| SinkError::Failed {
+                detail: "dispatcher closed".to_owned(),
+            })?;
+        let core = Arc::clone(&self.core);
+        let handle = self
+            .tracker
+            .spawn(async move {
+                let _active = active;
+                let _permit = permit;
+                core.execute(envelope).await
+            })
+            .ok_or_else(|| SinkError::Failed {
+                detail: "dispatcher closed".to_owned(),
+            })?;
+        let mut child = DropGuard::new(handle, |handle| handle.abort());
+        let result = (&mut *child).await;
+        DropGuard::dismiss(child);
+        match result {
+            Ok(_) => Ok(AdmissionOutcome::Accepted),
+            Err(error) if error.is_panic() => Ok(AdmissionOutcome::Accepted),
+            Err(_) => Err(SinkError::Failed {
+                detail: "dispatcher execution canceled".to_owned(),
+            }),
+        }
     }
 }
 
 impl<S: Send + Sync + 'static> EventSink for Dispatcher<S> {
     async fn admit(&self, envelope: EventEnvelope) -> Result<AdmissionOutcome, SinkError> {
+        let active = self.tracker.enter().ok_or_else(|| SinkError::Failed {
+            detail: "dispatcher closed".to_owned(),
+        })?;
         match self.policy {
             DispatchPolicy::Sequential if envelope.source == IngressSource::Webhook => Ok(self
-                .submit_per_room(envelope, DEFAULT_ROOM_QUEUE_CAPACITY, true)
+                .submit_per_room(envelope, DEFAULT_ROOM_QUEUE_CAPACITY, active)
                 .await),
-            DispatchPolicy::Sequential => {
-                let Ok(_permit) = self.semaphore.acquire().await else {
-                    return Err(SinkError::Failed {
-                        detail: "dispatcher closed".to_owned(),
-                    });
-                };
-                execute_isolated(&self.core, envelope).await;
-                Ok(AdmissionOutcome::Accepted)
-            }
+            DispatchPolicy::Sequential => self.submit_sequential(envelope, active).await,
             DispatchPolicy::PerRoom {
                 room_queue_capacity,
                 ..
             } => Ok(self
-                .submit_per_room(envelope, room_queue_capacity, false)
+                .submit_per_room(envelope, room_queue_capacity, active)
                 .await),
-            DispatchPolicy::Concurrent { .. } => Ok(self.submit_concurrent(envelope)),
+            DispatchPolicy::Concurrent { .. } => Ok(self.submit_concurrent(envelope, active)),
         }
     }
 }
@@ -512,6 +595,7 @@ struct RoomWorker<S> {
     semaphore: Arc<Semaphore>,
     room_key: Arc<str>,
     _active: ActiveTaskGuard,
+    tracker: Arc<TaskTracker>,
 }
 
 async fn await_idle_loop(tracker: &TaskTracker) {
@@ -527,12 +611,13 @@ async fn await_idle_loop(tracker: &TaskTracker) {
 async fn execute_isolated<S: Send + Sync + 'static>(
     core: &Arc<DispatchCore<S>>,
     envelope: EventEnvelope,
+    tracker: &Arc<TaskTracker>,
 ) -> bool {
     let core = Arc::clone(core);
-    let mut child = DropGuard::new(
-        tokio::spawn(async move { core.execute(envelope).await }),
-        |handle| handle.abort(),
-    );
+    let Some(handle) = tracker.spawn(async move { core.execute(envelope).await }) else {
+        return false;
+    };
+    let mut child = DropGuard::new(handle, |handle| handle.abort());
     let finished = match (&mut *child).await {
         Ok(_) => true,
         Err(err) => err.is_panic(),
@@ -546,7 +631,7 @@ async fn run_room_loop<S: Send + Sync + 'static>(worker: RoomWorker<S>) {
         let Ok(_permit) = worker.semaphore.acquire().await else {
             continue;
         };
-        if execute_isolated(&worker.core, queued.envelope).await {
+        if execute_isolated(&worker.core, queued.envelope, &worker.tracker).await {
             queued.notifier.complete();
         }
     }
