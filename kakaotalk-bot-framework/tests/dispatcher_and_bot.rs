@@ -517,6 +517,141 @@ mod dispatcher_and_bot {
         assert_eq!(*seen.lock().expect("lock"), vec!["after"]);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn sequential_gateway_stays_active_until_synchronous_completion() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let dispatcher = Dispatcher::new(
+            build_gated_router(
+                Arc::clone(&order),
+                Arc::clone(&entered),
+                Arc::clone(&release),
+            ),
+            Arc::new(()),
+            Sender::from_mock(MockSender::new()),
+        )
+        .with_policy(DispatchPolicy::Sequential);
+        let dispatcher = Arc::new(dispatcher);
+        let running = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            running
+                .admit(msg_envelope("room", "first", SystemTime::now()))
+                .await
+        });
+        entered.notified().await;
+        assert!(!task.is_finished());
+        assert!(!dispatcher.wait_idle(Duration::from_millis(25)).await);
+        let finish = async {
+            tokio::task::yield_now().await;
+            release.notify_one();
+        };
+        let (drained, ()) = tokio::join!(dispatcher.shutdown(Duration::from_secs(1)), finish);
+        assert!(drained);
+        assert_eq!(
+            task.await.expect("join").expect("admit"),
+            AdmissionOutcome::Accepted
+        );
+        assert_eq!(*order.lock().expect("lock"), ["first"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sequential_gateway_shutdown_aborts_running_and_waiting_work() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let dispatcher = Dispatcher::new(
+            build_gated_router(
+                Arc::clone(&order),
+                Arc::clone(&entered),
+                Arc::clone(&release),
+            ),
+            Arc::new(()),
+            Sender::from_mock(MockSender::new()),
+        )
+        .with_policy(DispatchPolicy::Sequential);
+        let dispatcher = Arc::new(dispatcher);
+        let running = Arc::clone(&dispatcher);
+        let first = tokio::spawn(async move {
+            running
+                .admit(msg_envelope("room", "first", SystemTime::now()))
+                .await
+        });
+        entered.notified().await;
+        let waiting = Arc::clone(&dispatcher);
+        let second = tokio::spawn(async move {
+            waiting
+                .admit(msg_envelope("room", "second", SystemTime::now()))
+                .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!dispatcher.shutdown(Duration::from_millis(25)).await);
+        assert!(first.await.expect("join").is_err());
+        assert!(second.await.expect("join").is_err());
+        assert!(dispatcher.wait_idle(Duration::from_secs(1)).await);
+        release.notify_one();
+        tokio::task::yield_now().await;
+        assert!(order.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_sequential_admission_cancels_its_handler() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let dispatcher = Dispatcher::new(
+            build_gated_router(
+                Arc::clone(&order),
+                Arc::clone(&entered),
+                Arc::clone(&release),
+            ),
+            Arc::new(()),
+            Sender::from_mock(MockSender::new()),
+        )
+        .with_policy(DispatchPolicy::Sequential);
+        let dispatcher = Arc::new(dispatcher);
+        let running = Arc::clone(&dispatcher);
+        let task = tokio::spawn(async move {
+            running
+                .admit(msg_envelope("room", "first", SystemTime::now()))
+                .await
+        });
+        entered.notified().await;
+        task.abort();
+        assert!(task.await.expect_err("canceled admission").is_cancelled());
+        assert!(dispatcher.wait_idle(Duration::from_secs(1)).await);
+        release.notify_one();
+        tokio::task::yield_now().await;
+        assert!(order.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_admission_for_every_dispatch_policy() {
+        for policy in [
+            DispatchPolicy::Sequential,
+            DispatchPolicy::PerRoom {
+                max_concurrency: 1,
+                room_queue_capacity: 1,
+            },
+            DispatchPolicy::Concurrent { max_concurrency: 1 },
+        ] {
+            let dispatcher = Dispatcher::new(
+                Router::new(),
+                Arc::new(()),
+                Sender::from_mock(MockSender::new()),
+            )
+            .with_policy(policy);
+            assert!(dispatcher.shutdown(Duration::from_secs(1)).await);
+            let gateway = msg_envelope("room", "hello", SystemTime::now());
+            let mut webhook = msg_envelope("room", "hello", SystemTime::now());
+            webhook.source = IngressSource::Webhook;
+            assert!(dispatcher.admit(gateway).await.is_err());
+            assert!(dispatcher.admit(webhook).await.is_err());
+            assert!(dispatcher.wait_idle(Duration::ZERO).await);
+            assert_eq!(dispatcher.active_room_count().await, 0);
+        }
+    }
+
     #[derive(Debug, Default)]
     struct CountingMiddleware {
         before_count: AtomicUsize,
