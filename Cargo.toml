@@ -23,7 +23,7 @@ http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", default-features = false }
-hyper-util = { version = "0.1.21", default-features = false }
+hyper-util = { version = "0.1.22", default-features = false }
 kakaotalk-bot = { path = "kakaotalk-bot", version = "0.1.3" }
 kakaotalk-bot-framework = { path = "kakaotalk-bot-framework", version = "0.1.3" }
 kakaotalk-bot-macros = { path = "kakaotalk-bot-macros", version = "0.1.3" }
