@@ -237,8 +237,8 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
         );
         let budget = self.effective_timeout(&permit_slot).await;
         let meta = (!self.router.middlewares().is_empty()).then(|| ctx.meta().clone());
-        let entered = AtomicUsize::new(0);
-        let pipeline = self.run_pipeline(ctx, &permit_slot, &entered);
+        let mut entered = 0;
+        let pipeline = self.run_pipeline(ctx, &permit_slot, &mut entered);
         let outcome = match tokio::time::timeout(budget, pipeline).await {
             Ok(outcome) => outcome,
             Err(_) => DispatchOutcome::TimedOut {
@@ -252,7 +252,7 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
             },
         };
         if let Some(meta) = meta {
-            let after = self.run_after(&meta, &outcome, entered.into_inner());
+            let after = self.run_after(&meta, &outcome, entered);
             let _ = tokio::time::timeout(self.after_hook_timeout(), after).await;
         }
         outcome
@@ -279,11 +279,11 @@ impl<S: Send + Sync + 'static> DispatchCore<S> {
         &self,
         mut ctx: Context<S>,
         permit_slot: &PermitSlot,
-        entered: &AtomicUsize,
+        entered: &mut usize,
     ) -> DispatchOutcome {
         for mw in self.router.middlewares() {
             let before = mw.before(&mut ctx).await;
-            entered.fetch_add(1, Ordering::Relaxed);
+            *entered += 1;
             if let MiddlewareOutcome::ShortCircuit(resp) = before {
                 let delivery = send_if_available(permit_slot, resp).await;
                 return DispatchOutcome::ShortCircuited { delivery };

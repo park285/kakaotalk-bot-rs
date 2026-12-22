@@ -2,6 +2,7 @@
 
 ## 미출시
 
+- `Dispatcher` 내부 정리: `before`를 마친 미들웨어 수를 `AtomicUsize` 대신 이벤트 실행마다 단독으로 쓰는 `usize` 지역 변수로 집계. `after`를 `before`가 끝난 미들웨어(`ShortCircuit`을 반환한 미들웨어 포함)에만 역순으로 실행하고 `before` 도중 제한 시간을 넘긴 미들웨어에는 실행하지 않는 동작과 공개 API는 그대로이며, 이 역순 실행과 제한 시간 동작을 고정하는 테스트 추가.
 - `rustls` 0.23.49로 갱신: 0.23.45부터 TLS 1.3 서버가 HelloRetryRequest 뒤 `pre_shared_key`가 빠진 두 번째 ClientHello를 거부하던 회귀(rustls/rustls#3520) 수정판. 이 판부터 TLS 1.3 클라이언트 키 공유는 `X25519MLKEM768`·`SECP384R1`, 서버는 클라이언트가 지원하는 가장 안전한 그룹을 고름(`Cargo.lock`, 작업공간 `Cargo.toml` 하한 변경).
 - 호환 범위 의존성 갱신: `hyper-util` 0.1.22, `rand` 0.10.5, `cpufeatures` 0.3.2, `cc` 1.14 등(`Cargo.lock`만 변경).
 
