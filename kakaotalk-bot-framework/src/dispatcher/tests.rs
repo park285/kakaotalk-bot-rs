@@ -106,3 +106,79 @@ async fn force_shutdown_prevents_nested_handler_creation() {
     assert!(!execute_isolated(&dispatcher.core, event("hello"), &dispatcher.tracker).await);
     assert!(dispatcher.tracker.is_idle());
 }
+
+#[derive(Debug)]
+struct BeforeProbe {
+    name: &'static str,
+    stall: bool,
+    after_order: Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl crate::middleware::Middleware for BeforeProbe {
+    fn before<'a>(
+        &'a self,
+        _ctx: &'a mut Context,
+    ) -> crate::middleware::BoxFuture<'a, MiddlewareOutcome> {
+        if self.stall {
+            Box::pin(std::future::pending())
+        } else {
+            Box::pin(std::future::ready(MiddlewareOutcome::Continue))
+        }
+    }
+
+    fn after<'a>(
+        &'a self,
+        _meta: &'a EventMeta,
+        _outcome: &'a DispatchOutcome,
+    ) -> crate::middleware::BoxFuture<'a, ()> {
+        self.after_order
+            .lock()
+            .expect("after order")
+            .push(self.name);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_during_before_skips_only_the_stalled_after_hook() {
+    let after_order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let [completed, stalled] = [("completed", false), ("stalled", true)].map(|(name, stall)| {
+        Arc::new(BeforeProbe {
+            name,
+            stall,
+            after_order: Arc::clone(&after_order),
+        })
+    });
+    let dispatcher = Dispatcher::new(
+        Router::new().middleware(completed).middleware(stalled),
+        Arc::new(()),
+        Sender::from_mock(kakaotalk_bot_runtime::egress::MockSender::new()),
+    )
+    .with_handler_timeout(Duration::from_millis(100));
+    let outcome = dispatcher.dispatch_now(event("hello")).await;
+    assert_eq!(outcome, DispatchOutcome::TimedOut { error_reply: None });
+    assert_eq!(*after_order.lock().expect("after order"), ["completed"]);
+}
+
+#[tokio::test]
+async fn after_hooks_run_in_reverse_registration_order() {
+    let after_order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let [first, second] = ["first", "second"].map(|name| {
+        Arc::new(BeforeProbe {
+            name,
+            stall: false,
+            after_order: Arc::clone(&after_order),
+        })
+    });
+    let dispatcher = Dispatcher::new(
+        Router::new().middleware(first).middleware(second),
+        Arc::new(()),
+        Sender::from_mock(kakaotalk_bot_runtime::egress::MockSender::new()),
+    );
+    let outcome = dispatcher.dispatch_now(event("hello")).await;
+    assert_eq!(outcome, DispatchOutcome::Unhandled);
+    assert_eq!(
+        *after_order.lock().expect("after order"),
+        ["second", "first"]
+    );
+}
