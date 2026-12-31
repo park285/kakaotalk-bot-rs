@@ -8,7 +8,7 @@
 - 봇이 제휴 심사 중이라 실제 호출로 검증할 수 없습니다. 그래서 공식 문서의 예제만으로 오프라인 검증이 되는 구조를 우선합니다.
 - 독립 저장소 `kakaotalk-bot-rs`에 둡니다. 패키지 이름은 `kakaotalk-bot`, 라이브러리 이름은 `kakaotalk_bot`입니다. 2026-12-08 기준 crates.io에 `kakaotalk-bot`은 없습니다.
 - 로컬 구현을 먼저 합니다. GitHub 저장소 생성, iris-stack 서브모듈 등록, crates.io 배포는 구현 뒤에 합니다.
-- iris-stack 관례를 따릅니다. edition 2024, rust-version 1.100.1, iris-client-rs와 같은 workspace lint 정책, `unsafe_code = "forbid"`입니다. 공개 crate에서 rust-version은 계약이므로 그보다 낮은 툴체인은 지원하지 않습니다.
+- iris-stack 관례를 따릅니다. edition 2024, rust-version 1.101.0, iris-client-rs와 같은 workspace lint 정책, `unsafe_code = "forbid"`입니다. 공개 crate에서 rust-version은 계약이므로 그보다 낮은 툴체인은 지원하지 않습니다.
 - 주석과 doc 주석을 쓰지 않습니다. README와 `examples/`가 API 문서 역할을 합니다.
 
 ## 결정

@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod harness_integration {
+    use std::assert_matches;
     use std::time::Duration;
 
     use kakaotalk_bot::model::BotToken;
@@ -19,7 +20,7 @@ mod harness_integration {
 
         let harness = TestBotHarness::from_bot(bot).expect("harness");
         let out = harness.send_message("room-1", "user-1", "/ping").await;
-        assert!(matches!(out, DispatchOutcome::Handled { .. }));
+        assert_matches!(out, DispatchOutcome::Handled { .. });
         harness.assert_callback_count(1);
         harness.assert_last_callback_contains("pong:v1");
         assert_eq!(harness.recorded_callback_texts(), vec!["pong:v1"]);
@@ -60,7 +61,7 @@ mod harness_integration {
             .event_builder()
             .unrecognized("FUTURE_EVENT", serde_json::json!({ "ok": true }));
         let outcome = harness.send_envelope(unknown).await;
-        assert!(matches!(outcome, DispatchOutcome::Unhandled));
+        assert_matches!(outcome, DispatchOutcome::Unhandled);
         assert_eq!(
             harness.recorded_callback_texts(),
             vec!["entered", "rewarded"]

@@ -1,4 +1,5 @@
 use super::*;
+use std::assert_matches;
 
 fn event(content: &str) -> EventEnvelope {
     let now = std::time::SystemTime::now();
@@ -30,7 +31,7 @@ async fn shutdown_cannot_leave_a_room_created_by_a_preaccepted_admission() {
     let active = dispatcher.tracker.enter().expect("open tracker");
     assert!(!dispatcher.shutdown(Duration::ZERO).await);
     let admitted = dispatcher.submit_per_room(event("hello"), 1, active).await;
-    assert!(matches!(admitted, AdmissionOutcome::Rejected { .. }));
+    assert_matches!(admitted, AdmissionOutcome::Rejected { .. });
     assert_eq!(dispatcher.active_room_count().await, 0);
     assert!(dispatcher.wait_idle(Duration::from_secs(1)).await);
 }

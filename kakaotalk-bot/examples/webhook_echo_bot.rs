@@ -121,18 +121,19 @@ async fn run_worker(client: Arc<Client>, mut rx: mpsc::Receiver<Dispatch>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn partial_auth_configuration_fails_closed() {
         assert!(configured_auth(Ok("x-hook".to_owned()), Err(env::VarError::NotPresent)).is_err());
         assert!(configured_auth(Err(env::VarError::NotPresent), Ok("fixture".to_owned())).is_err());
-        assert!(matches!(
+        assert_matches!(
             configured_auth(
                 Err(env::VarError::NotPresent),
                 Err(env::VarError::NotPresent)
             ),
-            Ok(HeaderAuth::Disabled)
-        ));
+            Ok(HeaderAuth::Disabled),
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod macro_tests {
+    use std::assert_matches;
     use std::sync::Arc;
     use std::time::SystemTime;
 
@@ -128,25 +129,25 @@ mod macro_tests {
     #[test]
     fn bot_command_derive_reports_structured_decode_errors() {
         let parser = CommandParser::new("/");
-        assert!(matches!(
+        assert_matches!(
             SampleCommand::parse_with(&parser, "/unknown"),
-            Err(CommandDecodeError::UnknownCommand { name }) if name == "unknown"
-        ));
-        assert!(matches!(
+            Err(CommandDecodeError::UnknownCommand { name }) if name == "unknown",
+        );
+        assert_matches!(
             SampleCommand::parse_with(&parser, "/echo"),
             Err(CommandDecodeError::MissingArgument {
                 command: "echo",
                 field: "0"
-            })
-        ));
-        assert!(matches!(
+            }),
+        );
+        assert_matches!(
             SampleCommand::parse_with(&parser, "/roll nope"),
             Err(CommandDecodeError::InvalidArgument {
                 command: "roll",
                 field: "count",
                 ..
-            })
-        ));
+            }),
+        );
     }
 
     #[tokio::test]
@@ -165,7 +166,7 @@ mod macro_tests {
         let out = unit_dispatcher
             .dispatch_now(message_envelope("/hello"))
             .await;
-        assert!(matches!(out, DispatchOutcome::Handled { .. }));
+        assert_matches!(out, DispatchOutcome::Handled { .. });
 
         let app_router = register_status(Router::new()).expect("register status");
         let app_dispatcher = Dispatcher::new(
@@ -176,7 +177,7 @@ mod macro_tests {
         let out = app_dispatcher
             .dispatch_now(message_envelope("/status"))
             .await;
-        assert!(matches!(out, DispatchOutcome::Handled { .. }));
+        assert_matches!(out, DispatchOutcome::Handled { .. });
 
         let alias_router = register_show_info(Router::new()).expect("register info");
         let alias_dispatcher = Dispatcher::new(
@@ -187,7 +188,7 @@ mod macro_tests {
         let out = alias_dispatcher
             .dispatch_now(message_envelope("/info"))
             .await;
-        assert!(matches!(out, DispatchOutcome::Handled { .. }));
+        assert_matches!(out, DispatchOutcome::Handled { .. });
         assert_eq!(mock.recorded_callbacks().len(), 3);
     }
 }

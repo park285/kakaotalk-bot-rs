@@ -1,6 +1,7 @@
 #[cfg(feature = "gateway")]
 #[cfg(test)]
 mod gateway_machine {
+    use std::assert_matches;
     use std::time::{Duration, UNIX_EPOCH};
 
     use kakaotalk_bot::event::Event;
@@ -38,18 +39,18 @@ mod gateway_machine {
     fn establish_session(machine: &mut StateMachine) {
         let frames = frames_fixture();
         let connected = machine.on_connected();
-        assert!(matches!(
+        assert_matches!(
             connected.as_slice(),
-            [Action::ScheduleHandshakeTimeout(t)] if *t == HANDSHAKE_TIMEOUT
-        ));
+            [Action::ScheduleHandshakeTimeout(t)] if *t == HANDSHAKE_TIMEOUT,
+        );
         let hello_actions = machine.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
         assert_identify_frame(&hello_actions, &frames["identify"]);
         let ready_actions = machine.on_text_frame(&frames["ready"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             ready_actions.as_slice(),
             [Action::CancelHandshakeTimeout, Action::ScheduleHeartbeat(period)]
-                if *period == Duration::from_millis(37_125)
-        ));
+                if *period == Duration::from_millis(37_125),
+        );
     }
 
     #[test]
@@ -61,11 +62,11 @@ mod gateway_machine {
 
         let actions =
             machine.on_text_frame(&events["gateway_message_create"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             actions.as_slice(),
             [Action::Emit(Signal::Dispatch(d))]
-                if d.sequence == Some(1) && matches!(d.event, Event::MessageCreate(_))
-        ));
+                if d.sequence == Some(1) && matches!(d.event, Event::MessageCreate(_)),
+        );
         assert_eq!(
             machine.session(),
             Some(SessionState {
@@ -96,12 +97,12 @@ mod gateway_machine {
         );
 
         let second_hb = machine.on_heartbeat_tick();
-        assert!(matches!(second_hb[0], Action::SendFrame(_)));
+        assert_matches!(second_hb[0], Action::SendFrame(_));
         let missed = machine.on_heartbeat_tick();
-        assert!(matches!(
+        assert_matches!(
             missed.as_slice(),
             [Action::CancelHeartbeat, Action::CloseConnection]
-        ));
+        );
     }
 
     #[test]
@@ -123,7 +124,7 @@ mod gateway_machine {
         );
         let _ = machine.on_heartbeat_tick();
         let ack = machine.on_text_frame(&frames["heartbeat_ack"].to_string(), UNIX_EPOCH);
-        assert!(matches!(ack.as_slice(), [Action::Emit(Signal::Resumed)]));
+        assert_matches!(ack.as_slice(), [Action::Emit(Signal::Resumed)]);
     }
 
     #[test]
@@ -134,27 +135,27 @@ mod gateway_machine {
         establish_session(&mut machine);
 
         let disc = machine.on_disconnected(Some(CLOSE_SERVER_RESTART), "restart".to_owned());
-        assert!(matches!(
+        assert_matches!(
             disc.as_slice(),
             [
                 Action::CancelHeartbeat,
                 Action::CancelHandshakeTimeout,
                 Action::Emit(Signal::Disconnected { code: Some(1001), .. }),
                 Action::ReconnectAfter(delay)
-            ] if *delay == Duration::ZERO
-        ));
+            ] if *delay == Duration::ZERO,
+        );
 
         let _ = machine.on_connected();
         let _ = machine.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
         let resumed =
             machine.on_text_frame(&events["gateway_message_create"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             resumed.as_slice(),
             [
                 Action::Emit(Signal::Resumed),
                 Action::Emit(Signal::Dispatch(_))
-            ]
-        ));
+            ],
+        );
     }
 
     #[test]
@@ -162,15 +163,15 @@ mod gateway_machine {
         let mut machine = make_machine(None);
         let _ = machine.on_connected();
         let disc = machine.on_disconnected(Some(CLOSE_SERVER_RESTART), "restart".to_owned());
-        assert!(matches!(
+        assert_matches!(
             disc.as_slice(),
             [
                 Action::CancelHeartbeat,
                 Action::CancelHandshakeTimeout,
                 Action::Emit(Signal::Disconnected { code: Some(1001), .. }),
                 Action::ReconnectAfter(delay)
-            ] if *delay == INITIAL_BACKOFF
-        ));
+            ] if *delay == INITIAL_BACKOFF,
+        );
     }
 
     #[test]
@@ -180,10 +181,10 @@ mod gateway_machine {
         let _ = machine.on_connected();
         let early =
             machine.on_text_frame(&events["gateway_message_create"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             early.as_slice(),
-            [Action::Emit(Signal::UnrecognizedFrame { op: Some(0), .. })]
-        ));
+            [Action::Emit(Signal::UnrecognizedFrame { op: Some(0), .. })],
+        );
     }
 
     #[test]
@@ -197,10 +198,7 @@ mod gateway_machine {
         let _ = machine.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
 
         let failed = machine.on_disconnected(None, "closed immediately".to_owned());
-        assert!(matches!(
-            failed[2],
-            Action::Emit(Signal::Disconnected { .. })
-        ));
+        assert_matches!(failed[2], Action::Emit(Signal::Disconnected { .. }));
         assert_eq!(machine.session(), None);
 
         let _ = machine.on_connected();
@@ -213,14 +211,14 @@ mod gateway_machine {
             frames["identify"]
         );
         let ready = machine.on_text_frame(&frames["ready"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             ready.as_slice(),
             [
                 Action::CancelHandshakeTimeout,
                 Action::ScheduleHeartbeat(_),
                 Action::Emit(Signal::SessionReset)
-            ]
-        ));
+            ],
+        );
     }
 
     #[test]
@@ -231,13 +229,13 @@ mod gateway_machine {
         }));
         let actions = machine.on_disconnected(Some(CLOSE_SESSION_TIMEOUT), "expired".to_owned());
         assert_eq!(machine.session(), None);
-        assert!(matches!(
+        assert_matches!(
             actions[2],
             Action::Emit(Signal::Disconnected {
                 code: Some(4009),
                 ..
-            })
-        ));
+            }),
+        );
     }
 
     #[test]
@@ -278,14 +276,14 @@ mod gateway_machine {
 
         let zero_hello =
             machine.on_text_frame(r#"{"op":10,"d":{"heartbeat_interval":0}}"#, UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             zero_hello.as_slice(),
-            [Action::Emit(Signal::UnrecognizedFrame { op: Some(10), .. })]
-        ));
-        assert!(matches!(
+            [Action::Emit(Signal::UnrecognizedFrame { op: Some(10), .. })],
+        );
+        assert_matches!(
             machine.on_handshake_timeout().as_slice(),
-            [Action::CancelHandshakeTimeout, Action::CloseConnection]
-        ));
+            [Action::CancelHandshakeTimeout, Action::CloseConnection],
+        );
     }
 
     #[test]
@@ -297,15 +295,15 @@ mod gateway_machine {
         let _ = machine.on_text_frame(&events["gateway_message_create"].to_string(), UNIX_EPOCH);
 
         let dup_hello = machine.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             dup_hello.as_slice(),
-            [Action::Emit(Signal::UnrecognizedFrame { op: Some(10), .. })]
-        ));
+            [Action::Emit(Signal::UnrecognizedFrame { op: Some(10), .. })],
+        );
         let dup_ready = machine.on_text_frame(&frames["ready"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             dup_ready.as_slice(),
-            [Action::Emit(Signal::UnrecognizedFrame { op: Some(3), .. })]
-        ));
+            [Action::Emit(Signal::UnrecognizedFrame { op: Some(3), .. })],
+        );
         assert_eq!(machine.session().expect("session").last_sequence, 1);
     }
 
@@ -314,10 +312,10 @@ mod gateway_machine {
         let mut machine = make_machine(None);
         for secs in [1, 2, 4, 8, 16, 30, 30] {
             let actions = machine.on_disconnected(None, "net".to_owned());
-            assert!(matches!(
+            assert_matches!(
                 actions[3],
-                Action::ReconnectAfter(d) if d == Duration::from_secs(secs) && d <= MAX_BACKOFF
-            ));
+                Action::ReconnectAfter(d) if d == Duration::from_secs(secs) && d <= MAX_BACKOFF,
+            );
         }
     }
 
@@ -325,15 +323,15 @@ mod gateway_machine {
     fn unrecognized_frames_surface_signal() {
         let mut machine = make_machine(None);
         let unknown = machine.on_text_frame(r#"{"op":99,"d":{}}"#, UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             unknown.as_slice(),
-            [Action::Emit(Signal::UnrecognizedFrame { op: Some(99), .. })]
-        ));
+            [Action::Emit(Signal::UnrecognizedFrame { op: Some(99), .. })],
+        );
         let non_json = machine.on_text_frame("not-json", UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             non_json.as_slice(),
-            [Action::Emit(Signal::UnrecognizedFrame { op: None, .. })]
-        ));
+            [Action::Emit(Signal::UnrecognizedFrame { op: None, .. })],
+        );
     }
 
     #[test]
@@ -391,13 +389,13 @@ mod gateway_machine {
         let _ = same.on_connected();
         let _ = same.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
         let ready_same = same.on_text_frame(&frames["ready"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             ready_same.as_slice(),
             [
                 Action::CancelHandshakeTimeout,
                 Action::Emit(Signal::Resumed)
-            ]
-        ));
+            ],
+        );
         assert_eq!(same.session().expect("same").last_sequence, 12);
 
         let mut rotated = make_machine(Some(SessionState {
@@ -407,13 +405,13 @@ mod gateway_machine {
         let _ = rotated.on_connected();
         let _ = rotated.on_text_frame(&frames["hello"].to_string(), UNIX_EPOCH);
         let ready_new = rotated.on_text_frame(&frames["ready"].to_string(), UNIX_EPOCH);
-        assert!(matches!(
+        assert_matches!(
             ready_new.as_slice(),
             [
                 Action::CancelHandshakeTimeout,
                 Action::Emit(Signal::SessionReset)
-            ]
-        ));
+            ],
+        );
         assert_eq!(rotated.session().expect("rotated").last_sequence, 0);
     }
 
@@ -442,10 +440,10 @@ mod gateway_machine {
         for seq in [None, Some(0)] {
             event["s"] = serde_json::json!(seq);
             let actions = machine.on_text_frame(&event.to_string(), UNIX_EPOCH);
-            assert!(matches!(
+            assert_matches!(
                 &actions[..],
                 [Action::Emit(Signal::UnrecognizedFrame { .. })]
-            ));
+            );
         }
         for seq in [1, 2, 1] {
             event["s"] = seq.into();
@@ -516,9 +514,9 @@ mod gateway_machine {
         let ack = frames["heartbeat_ack"].to_string();
         assert!(machine.on_text_frame(&ack, UNIX_EPOCH).is_empty());
         let _ = machine.on_heartbeat_tick();
-        assert!(matches!(
+        assert_matches!(
             machine.on_text_frame(&ack, UNIX_EPOCH).as_slice(),
-            [Action::Emit(Signal::Resumed)]
-        ));
+            [Action::Emit(Signal::Resumed)],
+        );
     }
 }

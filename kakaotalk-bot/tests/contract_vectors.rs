@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod contract_vectors {
+    use std::assert_matches;
     use std::time::{Duration, UNIX_EPOCH};
 
     use http::StatusCode;
@@ -229,18 +230,18 @@ mod contract_vectors {
     #[test]
     fn unknown_and_oversized_responses_classify_as_outcome_unknown() {
         let no_code = decode_error_response(StatusCode::BAD_GATEWAY, b"<html>502</html>");
-        assert!(matches!(
+        assert_matches!(
             no_code,
-            DecodeError::OutcomeUnknown(UnknownOutcome::UnexpectedResponse { .. })
-        ));
+            DecodeError::OutcomeUnknown(UnknownOutcome::UnexpectedResponse { .. }),
+        );
         let oversized = vec![b' '; MAX_RESPONSE_BODY_BYTES + 1];
         let too_big = decode_send_response(StatusCode::OK, &oversized);
-        assert!(matches!(
+        assert_matches!(
             too_big,
             Err(DecodeError::OutcomeUnknown(
                 UnknownOutcome::BodyTooLarge { .. }
-            ))
-        ));
+            )),
+        );
     }
 
     #[test]
@@ -305,13 +306,14 @@ mod contract_vectors {
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
 
         let entrance = parse_dispatch(&json_bytes(&vectors["entrance"]), now).expect("entrance");
-        assert!(
-            matches!(entrance.event, Event::Entrance(ref e) if e.params["source"] == "invite_card")
+        assert_matches!(
+            entrance.event,
+            Event::Entrance(ref e) if e.params["source"] == "invite_card",
         );
         let join = parse_dispatch(&json_bytes(&vectors["chat_join"]), now).expect("chat_join");
-        assert!(matches!(join.event, Event::ChatJoin(_)));
+        assert_matches!(join.event, Event::ChatJoin(_));
         let leave = parse_dispatch(&json_bytes(&vectors["leave"]), now).expect("leave");
-        assert!(matches!(leave.event, Event::Leave(_)));
+        assert_matches!(leave.event, Event::Leave(_));
     }
 
     #[test]
@@ -319,7 +321,7 @@ mod contract_vectors {
         let vectors = load_fixture(include_str!("../testdata/events.json"));
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let reward = parse_dispatch(&json_bytes(&vectors["ad_reward"]), now).expect("ad_reward");
-        assert!(matches!(reward.event, Event::AdReward(ref a) if a.params["rewardId"] == "rw_1"));
+        assert_matches!(reward.event, Event::AdReward(ref a) if a.params["rewardId"] == "rw_1");
     }
 
     #[test]
@@ -327,14 +329,12 @@ mod contract_vectors {
         let vectors = load_fixture(include_str!("../testdata/events.json"));
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let unknown = parse_dispatch(&json_bytes(&vectors["unrecognized"]), now).expect("unknown");
-        assert!(
-            matches!(unknown.event, Event::Unrecognized { ref kind, .. } if kind == "FUTURE_EVENT")
+        assert_matches!(
+            unknown.event,
+            Event::Unrecognized { ref kind, .. } if kind == "FUTURE_EVENT",
         );
         let bad_op = parse_dispatch(br#"{"op":10,"d":{}}"#, now);
-        assert!(matches!(
-            bad_op,
-            Err(EventError::UnexpectedOpcode { actual: 10 })
-        ));
+        assert_matches!(bad_op, Err(EventError::UnexpectedOpcode { actual: 10 }));
     }
 
     #[test]
@@ -368,7 +368,7 @@ mod contract_vectors {
     fn null_params_invalid_base_url_and_empty_mentions_behave_cleanly() {
         let raw_null_params = br#"{"op":0,"t":"ENTRANCE","d":{"botGroupKey":"g1","inviter":{"botUserKey":"u1"},"params":null,"timestamp":"2026-06-09T12:34:56Z"}}"#;
         let parsed = parse_dispatch(raw_null_params, UNIX_EPOCH).expect("null params ok");
-        assert!(matches!(parsed.event, Event::Entrance(ref e) if e.params.is_empty()));
+        assert_matches!(parsed.event, Event::Entrance(ref e) if e.params.is_empty());
 
         let token = BotToken::new("bot-secret").expect("token");
         assert!(build_get_guide_request("not-a-url", &token).is_err());
@@ -390,21 +390,21 @@ mod contract_vectors {
 
     #[test]
     fn bounded_outputs_and_quick_replies_enforce_limits() {
-        assert!(matches!(
+        assert_matches!(
             Outputs::try_from_vec(vec![]),
             Err(LimitError::TooFew { .. })
-        ));
+        );
         let too_many_out =
             vec![Component::SimpleText(SimpleText::new("a")); limits::MAX_OUTPUTS + 1];
-        assert!(matches!(
+        assert_matches!(
             Outputs::try_from_vec(too_many_out),
             Err(LimitError::TooMany { .. })
-        ));
+        );
         let too_many_qr = vec![QuickReply::message("q", "q"); limits::MAX_QUICK_REPLIES + 1];
-        assert!(matches!(
+        assert_matches!(
             QuickReplies::try_from_vec(too_many_qr),
             Err(LimitError::TooMany { .. })
-        ));
+        );
     }
 
     #[test]
@@ -417,10 +417,10 @@ mod contract_vectors {
                 .expect("within limit");
         }
         let overflow = BotUserKey::new("overflow").expect("user");
-        assert!(matches!(
+        assert_matches!(
             mentions.insert("overflow", MentionTarget::bot_user_key(overflow)),
-            Err(LimitError::TooMany { .. })
-        ));
+            Err(LimitError::TooMany { .. }),
+        );
         let bypass = SkillResponse::simple_text("hi")
             .with_extra_field("mentions", serde_json::json!({"k": {"type": "botUserKey"}}));
         assert_eq!(
@@ -428,10 +428,10 @@ mod contract_vectors {
             Err(ValidationError::ReservedExtraField { key: "mentions" })
         );
         let too_many_cmds = vec![UtteranceRequest::new("cmd", None); limits::MAX_COMMANDS + 1];
-        assert!(matches!(
+        assert_matches!(
             CommandList::try_from_vec(too_many_cmds),
             Err(LimitError::TooMany { .. })
-        ));
+        );
     }
 
     fn sample_thumbnail() -> Thumbnail {
@@ -565,13 +565,13 @@ mod contract_vectors {
     #[test]
     fn skill_response_validation_enforces_official_limits() {
         let too_long = SkillResponse::simple_text("a".repeat(limits::SIMPLE_TEXT_MAX_CHARS + 1));
-        assert!(matches!(
+        assert_matches!(
             too_long.validate(),
             Err(ValidationError::TextTooLong {
                 field: "simpleText.text",
                 ..
-            })
-        ));
+            }),
+        );
 
         let invalid_carousel_header =
             SkillResponse::new(Outputs::single(Component::Carousel(Carousel {
@@ -587,12 +587,12 @@ mod contract_vectors {
                     thumbnail: sample_thumbnail(),
                 }),
             })));
-        assert!(matches!(
+        assert_matches!(
             invalid_carousel_header.validate(),
             Err(ValidationError::UnsupportedCarouselHeader {
                 carousel_type: "textCard"
-            })
-        ));
+            }),
+        );
     }
 
     #[test]
@@ -608,12 +608,12 @@ mod contract_vectors {
                 header: None,
             })));
         assert!(channel_only_carousel.validate_for_chatroom(true).is_ok());
-        assert!(matches!(
+        assert_matches!(
             channel_only_carousel.validate_for_chatroom(false),
             Err(ValidationError::UnsupportedInChatroom {
                 feature: "carousel"
-            })
-        ));
+            }),
+        );
 
         let group_only_btn = SkillResponse::new(Outputs::single(Component::TextCard(TextCard {
             title: "t".to_owned(),
@@ -622,12 +622,12 @@ mod contract_vectors {
             button_layout: Some(ButtonLayout::Horizontal),
         })));
         assert!(group_only_btn.validate_for_chatroom(false).is_ok());
-        assert!(matches!(
+        assert_matches!(
             group_only_btn.validate_for_chatroom(true),
             Err(ValidationError::UnsupportedInChatroom {
                 feature: "button.action.invite"
-            })
-        ));
+            }),
+        );
     }
 
     #[test]
@@ -642,10 +642,10 @@ mod contract_vectors {
         for (total, sent, failed) in [(2, 1, 0), (1, 2, 0), (0, u32::MAX, 1)] {
             let body =
                 json_bytes(&json!({"totalCount":total,"sendCount":sent,"errorCount":failed}));
-            assert!(matches!(
+            assert_matches!(
                 decode_send_response(StatusCode::OK, &body),
-                Err(DecodeError::OutcomeUnknown(_))
-            ));
+                Err(DecodeError::OutcomeUnknown(_)),
+            );
         }
     }
 

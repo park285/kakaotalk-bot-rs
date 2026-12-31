@@ -1,6 +1,7 @@
 #[cfg(feature = "gateway")]
 #[cfg(test)]
 mod gateway_driver {
+    use std::assert_matches;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -241,7 +242,7 @@ mod gateway_driver {
         let dup = Gateway::connect(token.clone(), GatewayConfig::new().with_url(url.clone()))
             .await
             .expect_err("duplicate rejected");
-        assert!(matches!(dup, GatewayError::AlreadyConnected));
+        assert_matches!(dup, GatewayError::AlreadyConnected);
 
         drop(gw1);
         let gw2 = Gateway::connect(token, GatewayConfig::new().with_url(url))
@@ -260,7 +261,7 @@ mod gateway_driver {
             .expect("connect");
 
         let first = gw.next().await.expect("some").expect("ok");
-        assert!(matches!(first, Signal::Dispatch(d) if d.sequence == Some(1)));
+        assert_matches!(first, Signal::Dispatch(d) if d.sequence == Some(1));
 
         tokio::time::pause();
         assert!(
@@ -270,29 +271,26 @@ mod gateway_driver {
         );
 
         let disconnected = gw.next().await.expect("some").expect("ok");
-        assert!(matches!(
+        assert_matches!(
             disconnected,
             Signal::Disconnected {
                 code: Some(1001),
                 ..
-            }
-        ));
-        assert!(matches!(
-            gw.next().await.expect("some").expect("ok"),
-            Signal::Resumed
-        ));
+            },
+        );
+        assert_matches!(gw.next().await.expect("some").expect("ok"), Signal::Resumed);
 
         let second = gw.next().await.expect("some").expect("ok");
-        assert!(matches!(
+        assert_matches!(
             second,
             Signal::Dispatch(d)
                 if d.sequence == Some(2)
-                    && matches!(d.event, Event::MessageCreate(ref m) if m.content == "second")
-        ));
-        assert!(matches!(
+                    && matches!(d.event, Event::MessageCreate(ref m) if m.content == "second"),
+        );
+        assert_matches!(
             gw.next().await.expect("err"),
             Err(GatewayError::AuthFailed { .. })
-        ));
+        );
         assert!(gw.next().await.is_none());
         server.abort();
     }
@@ -311,18 +309,12 @@ mod gateway_driver {
         let mut gw = Gateway::connect(token, config).await.expect("connect");
         assert_eq!(gw.session(), Some(saved));
 
-        assert!(matches!(
+        assert_matches!(gw.next().await.expect("some").expect("ok"), Signal::Resumed);
+        assert_matches!(
             gw.next().await.expect("some").expect("ok"),
-            Signal::Resumed
-        ));
-        assert!(matches!(
-            gw.next().await.expect("some").expect("ok"),
-            Signal::Disconnected { code: None, .. }
-        ));
-        assert!(matches!(
-            gw.next().await.expect("some").expect("ok"),
-            Signal::Resumed
-        ));
+            Signal::Disconnected { code: None, .. },
+        );
+        assert_matches!(gw.next().await.expect("some").expect("ok"), Signal::Resumed);
         server.abort();
     }
 
@@ -370,31 +362,28 @@ mod gateway_driver {
             .await
             .expect("connect");
 
-        assert!(matches!(
+        assert_matches!(
             gw.next().await.expect("some").expect("ok"),
             Signal::Disconnected {
                 code: Some(1001),
                 ..
-            }
-        ));
+            },
+        );
         tokio::time::pause();
         assert!(
             tokio::time::timeout(Duration::from_millis(100), gw.next())
                 .await
                 .is_err()
         );
-        assert!(matches!(
+        assert_matches!(
             gw.next().await.expect("some").expect("ok"),
-            Signal::Disconnected { code: None, .. }
-        ));
-        assert!(matches!(
-            gw.next().await.expect("some").expect("ok"),
-            Signal::Resumed
-        ));
-        assert!(matches!(
+            Signal::Disconnected { code: None, .. },
+        );
+        assert_matches!(gw.next().await.expect("some").expect("ok"), Signal::Resumed);
+        assert_matches!(
             gw.next().await.expect("err"),
             Err(GatewayError::AuthFailed { .. })
-        ));
+        );
         assert!(gw.next().await.is_none());
 
         let reopened = Gateway::connect(token, GatewayConfig::new().with_url(url)).await;
@@ -415,7 +404,7 @@ mod gateway_driver {
         let (_connection, _) = listener.accept().await.expect("connected");
         tokio::time::pause();
         let result = tokio::time::timeout(HANDSHAKE_TIMEOUT * 2, task).await;
-        assert!(matches!(result, Ok(Ok(Err(GatewayError::Connect { .. })))));
+        assert_matches!(result, Ok(Ok(Err(GatewayError::Connect { .. }))));
     }
 
     async fn serve_unexpected_handshake(_: usize, mut ws: ServerWs) {
@@ -444,7 +433,7 @@ mod gateway_driver {
         )
         .await;
         server.abort();
-        assert!(matches!(result, Err(GatewayError::HandshakeClosed { .. })));
+        assert_matches!(result, Err(GatewayError::HandshakeClosed { .. }));
     }
 
     #[tokio::test]
@@ -460,8 +449,9 @@ mod gateway_driver {
                 GatewayConfig::new().with_url(value),
             )
             .await;
-            assert!(
-                matches!(result, Err(GatewayError::Connect { detail }) if detail == "invalid gateway URL")
+            assert_matches!(
+                result,
+                Err(GatewayError::Connect { detail }) if detail == "invalid gateway URL",
             );
         }
     }
