@@ -1,6 +1,7 @@
 #[cfg(feature = "webhook")]
 #[cfg(test)]
 mod webhook_integration {
+    use std::assert_matches;
     use std::time::{Duration, UNIX_EPOCH};
 
     use bytes::Bytes;
@@ -38,20 +39,20 @@ mod webhook_integration {
 
     #[test]
     fn header_auth_enforces_one_to_three_headers() {
-        assert!(matches!(
+        assert_matches!(
             HeaderAuth::required(Vec::<(&str, &str)>::new()),
-            Err(HeaderAuthError::EmptyHeaders)
-        ));
+            Err(HeaderAuthError::EmptyHeaders),
+        );
         let four = [("h1", "a"), ("h2", "b"), ("h3", "c"), ("h4", "d")];
-        assert!(matches!(
+        assert_matches!(
             HeaderAuth::required(four),
-            Err(HeaderAuthError::TooManyHeaders { max: 3, actual: 4 })
-        ));
+            Err(HeaderAuthError::TooManyHeaders { max: 3, actual: 4 }),
+        );
         let dup = [("X-Secret", "a"), ("x-secret", "b")];
-        assert!(matches!(
+        assert_matches!(
             HeaderAuth::required(dup),
             Err(HeaderAuthError::DuplicateHeaderName(_))
-        ));
+        );
         let valid = HeaderAuth::required([("x-secret", "secret-val")]).expect("valid");
         assert!(!format!("{valid:?}").contains("secret-val"));
     }
@@ -84,7 +85,7 @@ mod webhook_integration {
             })
             .await;
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
-        assert!(matches!(outcome, Outcome::Accepted));
+        assert_matches!(outcome, Outcome::Accepted);
     }
 
     #[tokio::test]
@@ -103,7 +104,7 @@ mod webhook_integration {
             .await;
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(resp.headers()["allow"], "POST");
-        assert!(matches!(outcome, Outcome::MethodNotAllowed));
+        assert_matches!(outcome, Outcome::MethodNotAllowed);
 
         let plain_req = Request::builder()
             .method(Method::POST)
@@ -115,7 +116,7 @@ mod webhook_integration {
             .handle(plain_req, |_| async { Ok::<(), ()>(()) })
             .await;
         assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        assert!(matches!(outcome, Outcome::UnsupportedMediaType));
+        assert_matches!(outcome, Outcome::UnsupportedMediaType);
 
         let bad_auth = Request::builder()
             .method(Method::POST)
@@ -129,7 +130,7 @@ mod webhook_integration {
             .handle(bad_auth, |_| async { Ok::<(), ()>(()) })
             .await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert!(matches!(outcome, Outcome::Unauthorized));
+        assert_matches!(outcome, Outcome::Unauthorized);
     }
 
     #[tokio::test]
@@ -147,7 +148,7 @@ mod webhook_integration {
             .expect("req");
         let (resp, outcome) = handler.handle(dup_ct, |_| async { Ok::<(), ()>(()) }).await;
         assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        assert!(matches!(outcome, Outcome::UnsupportedMediaType));
+        assert_matches!(outcome, Outcome::UnsupportedMediaType);
 
         let dup_auth = Request::builder()
             .method(Method::POST)
@@ -161,7 +162,7 @@ mod webhook_integration {
             .handle(dup_auth, |_| async { Ok::<(), ()>(()) })
             .await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert!(matches!(outcome, Outcome::Unauthorized));
+        assert_matches!(outcome, Outcome::Unauthorized);
     }
 
     #[tokio::test]
@@ -172,20 +173,20 @@ mod webhook_integration {
             .handle(post_json(VALID_EVENT), |_| async { Ok::<(), ()>(()) })
             .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert!(matches!(
+        assert_matches!(
             outcome,
             Outcome::BadRequest(BadRequestReason::BodyTooLarge { limit: 32 })
-        ));
+        );
 
         let handler = Handler::new(HeaderAuth::Disabled);
         let (resp, outcome) = handler
             .handle(post_json(r#"{"op":0}"#), |_| async { Ok::<(), ()>(()) })
             .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert!(matches!(
+        assert_matches!(
             outcome,
             Outcome::BadRequest(BadRequestReason::InvalidPayload(_))
-        ));
+        );
     }
 
     #[tokio::test]
@@ -199,10 +200,10 @@ mod webhook_integration {
             })
             .await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert!(matches!(
+        assert_matches!(
             outcome,
             Outcome::AdmitFailed(AdmitFailure::Rejected("queue full"))
-        ));
+        );
 
         let (resp, outcome) = handler
             .handle(post_json(VALID_EVENT), |_| async {
@@ -211,10 +212,7 @@ mod webhook_integration {
             })
             .await;
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert!(matches!(
-            outcome,
-            Outcome::AdmitFailed(AdmitFailure::TimedOut)
-        ));
+        assert_matches!(outcome, Outcome::AdmitFailed(AdmitFailure::TimedOut));
     }
 
     struct PendingBody;
@@ -243,10 +241,10 @@ mod webhook_integration {
             .expect("req");
         let (resp, outcome) = handler.handle(req, |_| async { Ok::<(), ()>(()) }).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert!(matches!(
+        assert_matches!(
             outcome,
             Outcome::BadRequest(BadRequestReason::BodyReadTimedOut)
-        ));
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -300,18 +298,18 @@ mod webhook_integration {
             count.set(count.get() + 1);
             (format!("x-test-{i}"), "v")
         });
-        assert!(matches!(
+        assert_matches!(
             HeaderAuth::required(rules),
-            Err(HeaderAuthError::TooManyHeaders { actual: 10, .. })
-        ));
+            Err(HeaderAuthError::TooManyHeaders { actual: 10, .. }),
+        );
         assert_eq!(count.get(), 4);
         let unknown_length = (0..10)
             .filter(|i| i % 2 == 0)
             .map(|i| (format!("x-{i}"), "v"));
-        assert!(matches!(
+        assert_matches!(
             HeaderAuth::required(unknown_length),
-            Err(HeaderAuthError::TooManyHeaders { actual: 4, .. })
-        ));
+            Err(HeaderAuthError::TooManyHeaders { actual: 4, .. }),
+        );
     }
 
     #[test]

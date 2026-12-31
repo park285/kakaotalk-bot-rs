@@ -1,6 +1,7 @@
 #[cfg(feature = "gateway")]
 #[cfg(test)]
 mod runtime_gateway_tests {
+    use std::assert_matches;
     use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -355,10 +356,10 @@ mod runtime_gateway_tests {
         )
         .await
         .expect("must not spin after worker panic");
-        assert!(matches!(
+        assert_matches!(
             result,
             Err(kakaotalk_bot_runtime::runtime::RuntimeError::WorkerPanicked)
-        ));
+        );
         server_task.abort();
     }
 

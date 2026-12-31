@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod dispatcher_and_bot {
+    use std::assert_matches;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -62,10 +63,7 @@ mod dispatcher_and_bot {
         let outcome = dispatcher
             .dispatch_now(msg_envelope("r1", "/once", now))
             .await;
-        assert!(matches!(
-            outcome,
-            DispatchOutcome::Handled { delivery: None }
-        ));
+        assert_matches!(outcome, DispatchOutcome::Handled { delivery: None });
 
         let sent = mock.recorded_callbacks();
         assert_eq!(sent.len(), 1);
@@ -121,7 +119,7 @@ mod dispatcher_and_bot {
         let outcome = dispatcher
             .dispatch_now(msg_envelope("r1", "/secret", SystemTime::now()))
             .await;
-        assert!(matches!(outcome, DispatchOutcome::ShortCircuited { .. }));
+        assert_matches!(outcome, DispatchOutcome::ShortCircuited { .. });
         assert_eq!(mw.after_count.load(Ordering::SeqCst), 1);
         let sent = mock.recorded_callbacks();
         assert_eq!(sent.len(), 1);
@@ -159,13 +157,13 @@ mod dispatcher_and_bot {
         let fail_out = dispatcher
             .dispatch_now(msg_envelope("r1", "/fail", start))
             .await;
-        assert!(matches!(fail_out, DispatchOutcome::HandlerFailed { .. }));
+        assert_matches!(fail_out, DispatchOutcome::HandlerFailed { .. });
         assert_eq!(mock.recorded_callbacks().len(), 1);
 
         let near_expiry = msg_envelope("r1", "/slow", start);
         clock.advance(Duration::from_millis(299_960));
         let timeout_out = dispatcher.dispatch_now(near_expiry).await;
-        assert!(matches!(timeout_out, DispatchOutcome::TimedOut { .. }));
+        assert_matches!(timeout_out, DispatchOutcome::TimedOut { .. });
     }
 
     fn build_gated_router(
@@ -234,10 +232,7 @@ mod dispatcher_and_bot {
             .await;
         let second = deferred(second.expect("admit"));
         let third = deferred(third.expect("admit"));
-        assert!(matches!(
-            fourth.expect("admit"),
-            AdmissionOutcome::Rejected { .. }
-        ));
+        assert_matches!(fourth.expect("admit"), AdmissionOutcome::Rejected { .. });
 
         release.notify_one();
         assert!(first.wait().await && second.wait().await && third.wait().await);
@@ -257,12 +252,12 @@ mod dispatcher_and_bot {
             .command("dup", |_ctx: Context| async { "1" })
             .command("dup", |_ctx: Context| async { "2" })
             .build_dispatcher(Sender::from_mock(Arc::clone(&mock)));
-        assert!(matches!(err, Err(BotError::Router(_))));
+        assert_matches!(err, Err(BotError::Router(_)));
 
         let zero_timeout = Bot::builder(token.clone())
             .handler_timeout(Duration::ZERO)
             .build_dispatcher(Sender::from_mock(Arc::clone(&mock)));
-        assert!(matches!(zero_timeout, Err(BotError::InvalidConfig { .. })));
+        assert_matches!(zero_timeout, Err(BotError::InvalidConfig { .. }));
 
         let dispatcher = Bot::with_state(token, 42_u32)
             .command("answer", |ctx: Context<u32>| async move {
@@ -273,7 +268,7 @@ mod dispatcher_and_bot {
         let out = dispatcher
             .dispatch_now(msg_envelope("r1", "/answer", SystemTime::now()))
             .await;
-        assert!(matches!(out, DispatchOutcome::Handled { .. }));
+        assert_matches!(out, DispatchOutcome::Handled { .. });
         assert!(
             serde_json::to_string(&mock.recorded_callbacks()[0])
                 .expect("json")
@@ -318,10 +313,7 @@ mod dispatcher_and_bot {
         entered.notified().await;
 
         let second = dispatcher.admit(msg_envelope("r2", "/take", now)).await;
-        assert!(matches!(
-            second.expect("admit"),
-            AdmissionOutcome::Rejected { .. }
-        ));
+        assert_matches!(second.expect("admit"), AdmissionOutcome::Rejected { .. });
 
         release.notify_one();
         assert!(first.wait().await);
@@ -391,13 +383,13 @@ mod dispatcher_and_bot {
         let out = dispatcher
             .dispatch_now(msg_envelope("r1", "/replied_then_fail", SystemTime::now()))
             .await;
-        assert!(matches!(
+        assert_matches!(
             out,
             DispatchOutcome::HandlerFailed {
                 error_reply: None,
                 ..
-            }
-        ));
+            },
+        );
         assert_eq!(mock.recorded_callbacks().len(), 1);
     }
 
@@ -450,10 +442,7 @@ mod dispatcher_and_bot {
         .with_policy(DispatchPolicy::Concurrent {
             max_concurrency: usize::MAX,
         });
-        assert!(matches!(
-            dispatcher.policy(),
-            DispatchPolicy::Concurrent { .. }
-        ));
+        assert_matches!(dispatcher.policy(), DispatchPolicy::Concurrent { .. });
     }
 
     #[tokio::test(start_paused = true)]
@@ -468,7 +457,7 @@ mod dispatcher_and_bot {
         let mut event = msg_envelope("room", "hello", SystemTime::now());
         event.source = IngressSource::Webhook;
         let ack = tokio::time::timeout(Duration::from_millis(800), dispatcher.admit(event)).await;
-        assert!(matches!(ack, Ok(Ok(AdmissionOutcome::Deferred(_)))));
+        assert_matches!(ack, Ok(Ok(AdmissionOutcome::Deferred(_))));
         release.notify_one();
         assert!(dispatcher.wait_idle(Duration::from_secs(1)).await);
     }
@@ -691,7 +680,7 @@ mod dispatcher_and_bot {
         let outcome = dispatcher
             .dispatch_now(msg_envelope("r1", "hello", SystemTime::now()))
             .await;
-        assert!(matches!(outcome, DispatchOutcome::ShortCircuited { .. }));
+        assert_matches!(outcome, DispatchOutcome::ShortCircuited { .. });
         assert_eq!(gate.after_count.load(Ordering::SeqCst), 1);
         assert_eq!(counter.before_count.load(Ordering::SeqCst), 0);
         assert_eq!(counter.after_count.load(Ordering::SeqCst), 0);
@@ -709,7 +698,7 @@ mod dispatcher_and_bot {
         let outcome = dispatcher
             .dispatch_now(msg_envelope("r1", "hello", SystemTime::now()))
             .await;
-        assert!(matches!(outcome, DispatchOutcome::TimedOut { .. }));
+        assert_matches!(outcome, DispatchOutcome::TimedOut { .. });
         assert_eq!(counter.before_count.load(Ordering::SeqCst), 1);
         assert_eq!(counter.after_count.load(Ordering::SeqCst), 1);
     }
@@ -760,7 +749,7 @@ mod dispatcher_and_bot {
         let outcome = dispatcher
             .dispatch_now(msg_envelope("r1", "hello", received_at))
             .await;
-        assert!(matches!(outcome, DispatchOutcome::TimedOut { .. }));
+        assert_matches!(outcome, DispatchOutcome::TimedOut { .. });
         assert_eq!(mock.recorded_callbacks().len(), 1);
     }
 }

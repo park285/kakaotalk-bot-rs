@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod session_and_egress {
+    use std::assert_matches;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -132,7 +133,7 @@ mod session_and_egress {
 
         let second = sender.reply(first.permit, &text_response("retry")).await;
         assert_eq!(second.permit.state(), CallbackPermitState::Consumed);
-        assert!(matches!(second.outcome, DeliveryOutcome::AllSent(_)));
+        assert_matches!(second.outcome, DeliveryOutcome::AllSent(_));
 
         let third = sender.reply(second.permit, &text_response("dup")).await;
         assert_eq!(
@@ -166,12 +167,12 @@ mod session_and_egress {
             .await;
         assert_eq!(rej.permit.state(), CallbackPermitState::Rejected);
         let rej_again = sender.reply(rej.permit, &text_response("b")).await;
-        assert!(matches!(
+        assert_matches!(
             rej_again.outcome,
             DeliveryOutcome::TokenUnavailable {
                 state: CallbackPermitState::Rejected
-            }
-        ));
+            },
+        );
 
         mock.push_callback_outcome(DeliveryOutcome::OutcomeUnknown(UnknownOutcome::Transport {
             detail: "timed out".to_owned(),
@@ -184,52 +185,52 @@ mod session_and_egress {
             .await;
         assert_eq!(unk.permit.state(), CallbackPermitState::Unknown);
         let unk_again = sender.reply(unk.permit, &text_response("d")).await;
-        assert!(matches!(
+        assert_matches!(
             unk_again.outcome,
             DeliveryOutcome::TokenUnavailable {
                 state: CallbackPermitState::Unknown
-            }
-        ));
+            },
+        );
 
         let expired_permit = CallbackPermit::from_token(test_token(start));
         clock.advance(Duration::from_secs(301));
         let exp = sender.reply(expired_permit, &text_response("e")).await;
         assert_eq!(exp.permit.state(), CallbackPermitState::Expired);
-        assert!(matches!(exp.outcome, DeliveryOutcome::TokenExpired { .. }));
+        assert_matches!(exp.outcome, DeliveryOutcome::TokenExpired { .. });
     }
 
     #[tokio::test]
     async fn delivery_outcome_classifies_receipts_and_envelope_identity_and_redaction() {
-        assert!(matches!(
+        assert_matches!(
             DeliveryOutcome::from_receipt(SendReceipt {
                 total: 2,
                 sent: 2,
                 failed: 0
             }),
-            DeliveryOutcome::AllSent(_)
-        ));
-        assert!(matches!(
+            DeliveryOutcome::AllSent(_),
+        );
+        assert_matches!(
             DeliveryOutcome::from_receipt(SendReceipt {
                 total: 2,
                 sent: 1,
                 failed: 1
             }),
-            DeliveryOutcome::PartialSuccess(_)
-        ));
-        assert!(matches!(
+            DeliveryOutcome::PartialSuccess(_),
+        );
+        assert_matches!(
             DeliveryOutcome::from_receipt(SendReceipt {
                 total: 2,
                 sent: 0,
                 failed: 2
             }),
-            DeliveryOutcome::AllFailed(_)
-        ));
+            DeliveryOutcome::AllFailed(_),
+        );
 
         let mock = MockSender::new();
         let sender = Sender::from_mock(Arc::clone(&mock));
         let group = BotGroupKey::new("group-1").expect("group");
         let send_outcome = sender.send_message(&group, &text_response("hi")).await;
-        assert!(matches!(send_outcome, DeliveryOutcome::AllSent(_)));
+        assert_matches!(send_outcome, DeliveryOutcome::AllSent(_));
         assert_eq!(mock.recorded_sends().len(), 1);
 
         let dispatch = Dispatch {

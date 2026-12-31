@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod router_and_commands {
+    use std::assert_matches;
     use std::sync::Arc;
     use std::time::SystemTime;
 
@@ -56,19 +57,19 @@ mod router_and_commands {
 
     #[test]
     fn message_builder_enforces_output_limits_and_builds_response() {
-        assert!(matches!(
+        assert_matches!(
             MessageBuilder::new().build(),
             Err(MessageBuildError::Limit(_))
-        ));
-        assert!(matches!(
+        );
+        assert_matches!(
             MessageBuilder::new()
                 .text("1")
                 .text("2")
                 .text("3")
                 .text("4")
                 .build(),
-            Err(MessageBuildError::Limit(_))
-        ));
+            Err(MessageBuildError::Limit(_)),
+        );
 
         let built = MessageBuilder::new()
             .text("hello")
@@ -130,18 +131,18 @@ mod router_and_commands {
         let router_a = Router::<()>::new()
             .command("ping", |_ctx: Context| async { "pong" })
             .expect("cmd");
-        assert!(matches!(
+        assert_matches!(
             router_a.command("ping", |_ctx: Context| async { "dup" }),
-            Err(RouterError::DuplicateCommand { .. })
-        ));
-        assert!(matches!(
+            Err(RouterError::DuplicateCommand { .. }),
+        );
+        assert_matches!(
             Router::<()>::new().command("  ", |_ctx: Context| async { "x" }),
-            Err(RouterError::EmptyCommandName)
-        ));
-        assert!(matches!(
+            Err(RouterError::EmptyCommandName),
+        );
+        assert_matches!(
             Router::<()>::new().command("say hi", |_ctx: Context| async { "x" }),
-            Err(RouterError::InvalidCommandName { .. })
-        ));
+            Err(RouterError::InvalidCommandName { .. }),
+        );
     }
 
     #[test]
@@ -151,10 +152,10 @@ mod router_and_commands {
             .expect("cmd")
             .on_message(|_ctx: Context| async { "msg" });
         let right = Router::<()>::new().on_message(|_ctx: Context| async { "dup" });
-        assert!(matches!(
+        assert_matches!(
             left.merge(right),
-            Err(RouterError::DuplicateHandler { kind: "on_message" })
-        ));
+            Err(RouterError::DuplicateHandler { kind: "on_message" }),
+        );
 
         let custom = Router::<()>::new()
             .command_parser(CommandParser::new("!"))
@@ -162,10 +163,7 @@ mod router_and_commands {
             .expect("hi");
         let merged = Router::<()>::new().merge(custom).expect("adopts parser");
         let conflict = merged.merge(Router::<()>::new().command_parser(CommandParser::new("?")));
-        assert!(matches!(
-            conflict,
-            Err(RouterError::ConflictingCommandParser { .. })
-        ));
+        assert_matches!(conflict, Err(RouterError::ConflictingCommandParser { .. }));
     }
 
     #[tokio::test]
@@ -181,11 +179,11 @@ mod router_and_commands {
             Dispatcher::new(router, Arc::new(()), Sender::from_mock(Arc::clone(&mock)));
 
         let out1 = dispatcher.dispatch_now(message_envelope("/ping")).await;
-        assert!(matches!(out1, DispatchOutcome::Handled { .. }));
+        assert_matches!(out1, DispatchOutcome::Handled { .. });
         let out2 = dispatcher.dispatch_now(message_envelope("hello")).await;
-        assert!(matches!(out2, DispatchOutcome::Handled { .. }));
+        assert_matches!(out2, DispatchOutcome::Handled { .. });
         let out3 = dispatcher.dispatch_now(chat_join_envelope()).await;
-        assert!(matches!(out3, DispatchOutcome::Handled { .. }));
+        assert_matches!(out3, DispatchOutcome::Handled { .. });
 
         let recorded = mock.recorded_callbacks();
         assert_eq!(recorded.len(), 3);

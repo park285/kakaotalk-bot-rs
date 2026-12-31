@@ -10,7 +10,7 @@ resolver = "3"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "Apache-2.0"
 repository = "https://github.com/park285/kakaotalk-bot-rs"
 readme = "README.md"

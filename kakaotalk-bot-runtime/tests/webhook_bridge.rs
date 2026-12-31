@@ -1,6 +1,7 @@
 #[cfg(feature = "webhook")]
 #[cfg(test)]
 mod webhook_bridge_tests {
+    use std::assert_matches;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -112,7 +113,7 @@ mod webhook_bridge_tests {
 
         let (resp, outcome) = bridge.handle(build_request()).await;
         assert_eq!(resp.status(), StatusCode::NO_CONTENT);
-        assert!(matches!(outcome, Outcome::Accepted));
+        assert_matches!(outcome, Outcome::Accepted);
         assert_eq!(sink.seen_count(), 1);
         assert_eq!(
             sink.seen.lock().expect("lock")[0],
@@ -126,7 +127,7 @@ mod webhook_bridge_tests {
         let dup_bridge = WebhookBridge::new(test_auth(), StubSink::new(StubMode::AlreadyAccepted));
         let (dup_resp, dup_outcome) = dup_bridge.handle(build_request()).await;
         assert_eq!(dup_resp.status(), StatusCode::NO_CONTENT);
-        assert!(matches!(dup_outcome, Outcome::Accepted));
+        assert_matches!(dup_outcome, Outcome::Accepted);
     }
 
     #[tokio::test]
@@ -156,26 +157,26 @@ mod webhook_bridge_tests {
 
         let signals = hook.signals();
         assert_eq!(signals.len(), 3);
-        assert!(matches!(
+        assert_matches!(
             &signals[0],
             LifecycleSignal::SinkRejected {
                 source: IngressSource::Webhook,
                 reason
-            } if reason == "full"
-        ));
-        assert!(matches!(
+            } if reason == "full",
+        );
+        assert_matches!(
             &signals[1],
             LifecycleSignal::SinkFailed {
                 source: IngressSource::Webhook,
                 ..
-            }
-        ));
-        assert!(matches!(
+            },
+        );
+        assert_matches!(
             &signals[2],
             LifecycleSignal::SinkFailed {
                 source: IngressSource::Webhook,
                 ..
-            }
-        ));
+            },
+        );
     }
 }

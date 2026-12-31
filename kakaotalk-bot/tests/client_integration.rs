@@ -1,6 +1,7 @@
 #[cfg(feature = "client")]
 #[cfg(test)]
 mod client_integration {
+    use std::assert_matches;
     use std::convert::Infallible;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -116,10 +117,7 @@ mod client_integration {
         let msg = SkillResponse::simple_text("hi");
 
         let err = client.callback(cb, &msg).await.expect_err("first fails");
-        assert!(matches!(
-            err.error(),
-            ApiError::Rejected(r) if r.kind == RejectionKind::Internal
-        ));
+        assert_matches!(err.error(), ApiError::Rejected(r) if r.kind == RejectionKind::Internal);
         let receipt = client
             .callback(err.into_token(), &msg)
             .await
@@ -147,13 +145,13 @@ mod client_integration {
             .send_message(&group, &SkillResponse::simple_text("once"))
             .await
             .expect_err("redirect is not followed");
-        assert!(matches!(
+        assert_matches!(
             err,
             ApiError::OutcomeUnknown(UnknownOutcome::UnexpectedResponse {
                 status: StatusCode::TEMPORARY_REDIRECT,
                 ..
-            })
-        ));
+            }),
+        );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         handle.abort();
     }
@@ -173,7 +171,7 @@ mod client_integration {
             .await
             .expect_err("connect fails");
         assert!(!format!("{err} {err:?}").contains("fixture-secret"));
-        assert!(matches!(err, ApiError::NotSent(_)));
+        assert_matches!(err, ApiError::NotSent(_));
     }
 
     #[tokio::test]
@@ -199,16 +197,16 @@ mod client_integration {
             .send_message(&group, &SkillResponse::simple_text("hi"))
             .await
             .expect_err("oversized");
-        assert!(matches!(
+        assert_matches!(
             big_err,
-            ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge { limit: 64 })
-        ));
+            ApiError::OutcomeUnknown(UnknownOutcome::BodyTooLarge { limit: 64 }),
+        );
 
         let timeout_err = impatient.guide().await.expect_err("timeout");
-        assert!(matches!(
+        assert_matches!(
             timeout_err,
             ApiError::OutcomeUnknown(UnknownOutcome::Transport { .. })
-        ));
+        );
         handle.abort();
     }
 

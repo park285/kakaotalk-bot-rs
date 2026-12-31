@@ -690,6 +690,7 @@ fn build_rustls_client_config() -> Result<rustls::ClientConfig, GatewayError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[tokio::test(start_paused = true)]
     async fn cancelled_write_polls_share_the_original_deadline() {
@@ -709,7 +710,7 @@ mod tests {
             write_with_deadline(&mut deadline, pending()),
         )
         .await;
-        assert!(matches!(result, Ok(Err(GatewayError::Connect { .. }))));
+        assert_matches!(result, Ok(Err(GatewayError::Connect { .. })));
         assert_eq!(start.elapsed(), HANDSHAKE_TIMEOUT);
         let mut fresh = None;
         write_with_deadline(&mut fresh, std::future::ready(Ok(())))

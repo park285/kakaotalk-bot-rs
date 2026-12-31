@@ -154,7 +154,7 @@ impl SequenceTracker {
         self.blocked_at
     }
 
-    pub fn in_flight_count(&self) -> usize {
+    pub const fn in_flight_count(&self) -> usize {
         self.slots.len()
     }
 
